@@ -552,16 +552,12 @@ impl PopupApp {
             SettingsAction::SignOut => {
                 let finish_on_timer = self.auto_sign_in() && !self.session.demo;
                 // With auto sign-in the check timer finishes the sign-out on
-                // its next tick and revokes the refresh token. The keychain
-                // copy goes now either way.
-                let refresh = finish_on_timer
-                    .then(crate::signin::saved_refresh_token)
-                    .flatten();
+                // its next tick. The keychain copy goes now either way.
                 if let Err(err) = crate::signin::clear_keychain_token() {
                     eprintln!("stardust: could not sign out: {err}");
                 }
                 if finish_on_timer {
-                    self.session.live.queue_sign_out(refresh.as_deref());
+                    self.session.live.queue_sign_out();
                     self.session.wake.notify_one();
                 }
                 self.signed_in = self.session.demo;

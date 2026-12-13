@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use stardust_core::connect::FlowPhase;
 use stardust_core::delivery::{DeliveryBoard, Outcome};
 use stardust_core::pet::ObservedCheck;
-use std::fmt;
 use std::sync::{Arc, Mutex};
 
 /// "Send test" requests waiting at once. More clicks are dropped.
@@ -44,26 +43,9 @@ pub struct FlowRequests {
 }
 
 /// A sign-out from the settings window, finished by the check timer: it
-/// deletes the keychain record again in case a running check saved one, and
-/// asks ORBIT to revoke the refresh token when there was one. Debug output
-/// never shows the token.
-pub struct SignOutTicket(Option<String>);
-
-impl SignOutTicket {
-    pub fn refresh_token(&self) -> Option<&str> {
-        self.0.as_deref()
-    }
-}
-
-impl fmt::Debug for SignOutTicket {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown = self.0.as_ref().map(|_| "<redacted>");
-        formatter
-            .debug_tuple("SignOutTicket")
-            .field(&shown)
-            .finish()
-    }
-}
+/// deletes the keychain record again in case a running check saved one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignOutTicket;
 
 impl LivePet {
     pub fn new(scale_factor: f64) -> Self {
@@ -208,13 +190,10 @@ impl LivePet {
         std::mem::take(&mut self.lock().tests)
     }
 
-    /// Hand a sign-out to the check timer, with the refresh token to revoke
-    /// if the record had one. The caller deletes the keychain copy first.
-    pub fn queue_sign_out(&self, refresh_token: Option<&str>) {
-        let refresh = refresh_token
-            .filter(|token| !token.is_empty())
-            .map(str::to_string);
-        self.lock().sign_out = Some(SignOutTicket(refresh));
+    /// Hand a sign-out to the check timer. The caller deletes the keychain copy
+    /// first.
+    pub fn queue_sign_out(&self) {
+        self.lock().sign_out = Some(SignOutTicket);
     }
 
     pub fn take_sign_out(&self) -> Option<SignOutTicket> {
@@ -277,17 +256,11 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_sign_out_is_taken_once_and_hides_its_refresh_token() {
+    fn a_queued_sign_out_is_taken_once() {
         let live = LivePet::new(1.0);
         assert!(live.take_sign_out().is_none());
-        live.queue_sign_out(None);
-        assert_eq!(live.take_sign_out().unwrap().refresh_token(), None);
-        live.queue_sign_out(Some(""));
-        assert_eq!(live.take_sign_out().unwrap().refresh_token(), None);
-        live.queue_sign_out(Some("refresh-secret"));
-        let ticket = live.take_sign_out().unwrap();
-        assert_eq!(ticket.refresh_token(), Some("refresh-secret"));
-        assert!(!format!("{ticket:?}").contains("refresh-secret"));
+        live.queue_sign_out();
+        assert_eq!(live.take_sign_out(), Some(super::SignOutTicket));
         assert!(live.take_sign_out().is_none());
     }
 

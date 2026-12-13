@@ -159,7 +159,7 @@ A high-severity item is shown from the check that observed it.
 The tray pet is an astronaut or a star. Choose the skin and a 2x or 3x size from the tray menu.
 sign-in stores an ORBIT access token in the system keychain. The default server is https://helloorbit.app.
 Set server_base_url in the config file, or STARDUST_SERVER_URL, to use another server.
-An expired access token is renewed in the background when ORBIT sent a refresh token.
+An ORBIT sign-in lasts at most 5 minutes. Sign in again after it expires.
 Settings and sign-in are also in the tray menu. The first start opens the settings window.
 autostart on starts Stardust when you log in. It is off until you turn it on.
 --demo uses sample items and does not contact ORBIT.
