@@ -97,11 +97,11 @@ Cancel, Esc, and closing the window all stop polling on this computer, and the a
 
 The window works from the keyboard: arrows or Tab move, and Enter or Space chooses. While it is still asking for a code, Enter does nothing and Esc cancels. Keys and clicks wait half a second after the window opens or changes, so a stray Enter does not act on a row you have not seen. The focused row is marked with `>` and a dark band. A screen reader can read the window title, which names the state and the code, but not the rows.
 
-After you approve, the token goes to the OS keychain, the window closes after two seconds, and a check runs right away. The tray then shows the connection and offers Sign out, and Sign in appears again once the saved sign-in has lapsed. Sign out from the tray, the settings window, or `stardust sign-out` also asks ORBIT to revoke a saved refresh token. A server without that route is fine, and the local copy is removed either way. If the keychain will not delete the record, Stardust says so and stays signed in. With this feature on, `stardust --demo sign-out` is refused.
+After you approve, the token goes to the OS keychain, the window closes after two seconds, and a check runs right away. The tray then shows the connection and offers Sign out, and Sign in appears again once the saved sign-in has lapsed. Sign out from the tray, the settings window, or `stardust sign-out` removes the local copy. If the keychain will not delete the record, Stardust says so and stays signed in. With this feature on, `stardust --demo sign-out` is refused.
 
 Copy code uses the OS clipboard. On Linux it needs X11 or an X11 bridge under Wayland, and the window says so when it cannot copy. There the copied code stays available until the window closes.
 
-Without a refresh token from ORBIT, a sign-in lasts at most 5 minutes, so this window would appear again at the next launch.
+A sign-in lasts at most 5 minutes, so this window can appear again at the next launch.
 
 ## Start at login
 
@@ -157,9 +157,7 @@ Config is JSON. On Linux it is `$XDG_CONFIG_HOME/stardust/config.json` or `~/.co
 
 A `language` key left by an earlier build is ignored and removed on the next save. `onboarded` is set after the first settings window is closed.
 
-An ORBIT access token is kept in the system keychain until the server expiry, and never longer than 5 minutes. Stardust will not store one that is already expired. The token is not written into the config file.
-
-When ORBIT also returns a refresh token, Stardust keeps it in the same keychain item and trades it for a new access token when the old one has expired, or once after a 401. ORBIT decides how long a refresh token lasts. If ORBIT refuses the refresh token, the keychain item is removed and Stardust asks you to sign in again. If ORBIT cannot be reached, the item is kept and the next check tries again. When ORBIT does not return a refresh token, sign in again after the access token expires.
+An ORBIT access token is kept in the system keychain until the server expiry, and never longer than 5 minutes. Stardust will not store one that is already expired. The token is not written into the config file. Sign in again after the access token expires.
 
 ## Integrations
 
@@ -212,13 +210,11 @@ Stardust does not send telemetry.
 Stored on this computer:
 
 - The config file holds the schedule, character position, skin, size, whether the first settings window was closed, integration ids and public hosts, the last checked time, and an optional server address. An older alerts cursor, if one is still in the file, is cleared and is not sent. The file does not hold the access token.
-- The OS keychain holds the ORBIT access token and any refresh token, and, only if you turn an integration on, that integration's destination URL, signing secret, or access token.
+- The OS keychain holds the ORBIT access token and, only if you turn an integration on, that integration's destination URL, signing secret, or access token.
 
 Network calls, when you are not in `--demo`:
 
 - `POST /api/pqc/v1/account/device/code` and `POST /api/pqc/v1/account/device/token` during sign-in.
-- `POST /api/pqc/v1/account/device/token` with the `refresh_token` grant, only when a saved refresh token is used.
-- `POST /api/pqc/v1/account/device/revoke` when you sign out with a saved refresh token, only with `auto-sign-in` or `launch-sign-in-window` on. With `launch-sign-in-window` on it is also sent if a sign-in was approved and the keychain would not save it.
 - `GET /api/pqc/v1/desktop/status` and `GET /api/pqc/v1/desktop/alerts` on each check, with the keychain token as a bearer header. A 404 with an empty body means those routes are turned off. The alerts response is the current list, with no cursor.
 - Optional Slack, Teams, JSON webhook, or MCP calls that you enable.
 - Opening your browser to an https page on the configured host when you click a bubble or start sign-in. With `launch-sign-in-window` on, the running app opens it for sign-in only when you choose Open ORBIT in browser. `stardust sign-in` in a terminal still opens it.

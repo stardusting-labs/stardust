@@ -21,21 +21,6 @@ pub const PATH_DEVICE_APPROVE: &str = "/api/pqc/v1/account/device/approve";
 pub const PATH_DESKTOP_STATUS: &str = "/api/pqc/v1/desktop/status";
 pub const PATH_DESKTOP_ALERTS: &str = "/api/pqc/v1/desktop/alerts";
 pub const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
-/// RFC 6749 section 6 refresh grant.
-///
-/// TODO(Unsu): `docs/contracts/stardust-desktop-api-v1.md` (rust-orbit #782)
-/// has no refresh grant yet. This client sends it to the device token route
-/// only when the server already returned a `refresh_token`. Confirm the route
-/// and field names with the contract owners before release.
-pub const REFRESH_GRANT_TYPE: &str = "refresh_token";
-pub const PATH_TOKEN_REFRESH: &str = PATH_DEVICE_TOKEN;
-/// RFC 7009 style revocation of a refresh token on sign-out.
-///
-/// TODO(Unsu): not in `docs/contracts/stardust-desktop-api-v1.md` yet
-/// (rust-orbit follow-up A). The client calls it only for a saved refresh
-/// token, treats a 404 as "not supported", and deletes the local copy
-/// either way.
-pub const PATH_DEVICE_REVOKE: &str = "/api/pqc/v1/account/device/revoke";
 pub const DEVICE_CODE_TTL_SECONDS: u64 = 600;
 pub const ACCESS_TOKEN_LIFETIME_SECONDS: u64 = 300;
 pub const WORKSPACE_FINDINGS: &str = "/rust-preview/pqc/studio/app/findings";
@@ -170,44 +155,7 @@ impl fmt::Debug for DeviceTokenRequest {
     }
 }
 
-/// `POST /api/pqc/v1/account/device/token` refresh body.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct RefreshTokenRequest {
-    pub grant_type: String,
-    pub refresh_token: String,
-}
-
-impl fmt::Debug for RefreshTokenRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RefreshTokenRequest")
-            .field("grant_type", &self.grant_type)
-            .field("refresh_token", &"<redacted>")
-            .finish()
-    }
-}
-
-/// `POST /api/pqc/v1/account/device/revoke` body, RFC 7009 section 2.1.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct RevokeRequest {
-    pub token: String,
-    pub token_type_hint: String,
-}
-
-impl fmt::Debug for RevokeRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RevokeRequest")
-            .field("token", &"<redacted>")
-            .field("token_type_hint", &self.token_type_hint)
-            .finish()
-    }
-}
-
-/// Device token and refresh response.
-///
-/// `refresh_token` and `refresh_expires_in` are optional so a server that
-/// starts sending them is still accepted. Other unknown fields are refused.
+/// `POST /api/pqc/v1/account/device/token` 200 response.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceTokenResponse {
@@ -216,10 +164,6 @@ pub struct DeviceTokenResponse {
     pub token_type: String,
     pub expires_in: u64,
     pub expires_at_epoch_ms: u64,
-    #[serde(default)]
-    pub refresh_token: Option<String>,
-    #[serde(default)]
-    pub refresh_expires_in: Option<u64>,
 }
 
 impl fmt::Debug for DeviceTokenResponse {
@@ -231,11 +175,6 @@ impl fmt::Debug for DeviceTokenResponse {
             .field("token_type", &self.token_type)
             .field("expires_in", &self.expires_in)
             .field("expires_at_epoch_ms", &self.expires_at_epoch_ms)
-            .field(
-                "refresh_token",
-                &self.refresh_token.as_ref().map(|_| "<redacted>"),
-            )
-            .field("refresh_expires_in", &self.refresh_expires_in)
             .finish()
     }
 }
@@ -537,11 +476,12 @@ mod tests {
 
     use super::{
         bumped_interval, is_allowed_https_url, parse_server_base, resolve_server_base,
-        workspace_url, AlertItem, DesktopApi, DeviceCodeResponse, DeviceTokenResponse,
-        ImmediateSeverity, MockOrbitClient, ScheduleOwner, Severity, ACCESS_TOKEN_LIFETIME_SECONDS,
-        DEFAULT_SERVER_BASE, DEVICE_CODE_TTL_SECONDS, ENV_SERVER_URL, PATH_DESKTOP_ALERTS,
-        PATH_DESKTOP_STATUS, PATH_DEVICE_APPROVE, PATH_DEVICE_CODE, PATH_DEVICE_TOKEN,
-        WORKSPACE_FINDINGS, WORKSPACE_FINDINGS_BY_SEVERITY, WORKSPACE_NEEDS_ATTENTION,
+        workspace_url, AlertItem, DesktopApi, DeviceCodeResponse, DeviceTokenRequest,
+        DeviceTokenResponse, ImmediateSeverity, MockOrbitClient, ScheduleOwner, Severity,
+        ACCESS_TOKEN_LIFETIME_SECONDS, DEFAULT_SERVER_BASE, DEVICE_CODE_TTL_SECONDS,
+        DEVICE_GRANT_TYPE, ENV_SERVER_URL, PATH_DESKTOP_ALERTS, PATH_DESKTOP_STATUS,
+        PATH_DEVICE_APPROVE, PATH_DEVICE_CODE, PATH_DEVICE_TOKEN, WORKSPACE_FINDINGS,
+        WORKSPACE_FINDINGS_BY_SEVERITY, WORKSPACE_NEEDS_ATTENTION,
     };
 
     #[tokio::test(flavor = "current_thread")]
@@ -581,6 +521,21 @@ mod tests {
     }
 
     #[test]
+    fn token_request_has_only_contract_fields() {
+        let request = DeviceTokenRequest {
+            grant_type: DEVICE_GRANT_TYPE.to_string(),
+            device_code: "b".repeat(64),
+        };
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "device_code": "b".repeat(64),
+            })
+        );
+    }
+
+    #[test]
     fn token_response_debug_redacts_secrets() {
         let response = DeviceTokenResponse {
             token: "secret-access".to_string(),
@@ -588,28 +543,18 @@ mod tests {
             token_type: "Bearer".to_string(),
             expires_in: 300,
             expires_at_epoch_ms: 1_700_000_000_000,
-            refresh_token: Some("secret-refresh".to_string()),
-            refresh_expires_in: Some(86_400),
         };
         let rendered = format!("{response:?}");
         assert!(!rendered.contains("secret-access"));
-        assert!(!rendered.contains("secret-refresh"));
-        let request = super::RefreshTokenRequest {
-            grant_type: super::REFRESH_GRANT_TYPE.to_string(),
-            refresh_token: "secret-refresh".to_string(),
-        };
-        assert!(!format!("{request:?}").contains("secret-refresh"));
         let without: DeviceTokenResponse = serde_json::from_str(
             r#"{"token":"a","access_token":"a","token_type":"Bearer","expires_in":300,"expires_at_epoch_ms":1}"#,
         )
         .unwrap();
-        assert_eq!(without.refresh_token, None);
-        let with: DeviceTokenResponse = serde_json::from_str(
+        assert_eq!(without.expires_at_epoch_ms, 1);
+        assert!(serde_json::from_str::<DeviceTokenResponse>(
             r#"{"token":"a","access_token":"a","token_type":"Bearer","expires_in":300,"expires_at_epoch_ms":1,"refresh_token":"r","refresh_expires_in":60}"#,
         )
-        .unwrap();
-        assert_eq!(with.refresh_token.as_deref(), Some("r"));
-        assert_eq!(with.refresh_expires_in, Some(60));
+        .is_err());
         assert!(serde_json::from_str::<DeviceTokenResponse>(
             r#"{"token":"a","access_token":"a","token_type":"Bearer","expires_in":300,"expires_at_epoch_ms":1,"scope":"x"}"#,
         )

@@ -19,17 +19,17 @@ Linux, macOS, and Windows. Only Linux runs the full test and lint gate.
 
 The product is not ready for a general user release. HelloOrbit calls the
 staging API a default-off surface. Its routes are not on the preview host. The
-client calls two session operations that are not in the contract. Real staging
-sign-in, refresh, sign-out, and alert reads still need end-to-end evidence. The
-current voice draft also expects an answer service, but the server contract
-returns only a transcript.
+client now uses the contract's 300-second bearer only; it has no refresh or
+revoke calls. Real staging sign-in, sign-out, and alert reads still need
+end-to-end evidence. The current voice draft also expects an answer service,
+but the server contract returns only a transcript.
 
 The next five steps are:
 
 1. Make the client and the HelloOrbit contract agree, then prove the device
    flow against staging.
-2. Make sign-in, refresh, sign-out, and reconnect behave as one reliable
-   session state machine.
+2. Make sign-in, sign-out, and reconnect behave as one reliable session state
+   machine.
 3. Make alert delivery controllable and observable, with no duplicate or
    silent sends.
 4. Make the desktop app accessible and installable for a small external
@@ -48,7 +48,7 @@ contract. It must not change the desktop trust boundaries by accident.
 | --- | --- | --- |
 | Pet, tray, bubble, settings, sign-in window, notifications, autostart | `stardust` | Native windows, input, local display, and OS integration |
 | Schedule, quiet hours, check state, alert policy, config, token rules | `stardust-core` | Platform-neutral product logic with unit tests |
-| HTTPS, device sign-in, status, alerts, refresh, revoke, integrations | `stardust-core` | HTTPS JSON calls, response limits, errors, and keychain-related flows |
+| HTTPS, device sign-in, status, alerts, integrations | `stardust-core` | HTTPS JSON calls, response limits, errors, and keychain-related flows |
 | Microphone dependency | `stardust` | `cpal 0.18.2` is in the dependency tree. No production capture flow is wired on `origin/main` |
 | Device grant, bearer check, organization scope, status counts, stored alerts | HelloOrbit staging | Device approval, 300-second bearer, status, alerts, and optional transcript |
 | Schedule and pet state | Stardust | The server states that `schedule_owner` is always `client` |
@@ -61,8 +61,7 @@ workspace page in the browser. The server does not store the desktop bearer.
 
 - The config file holds the schedule, pet state, integration ids, public host
   data, and other local settings. It does not hold the ORBIT bearer.
-- The OS keychain holds the access token, an optional refresh token, and
-  enabled integration secrets.
+- The OS keychain holds the access token and enabled integration secrets.
 - `--demo` must use local samples and make no network call. The current
   integration path breaks this boundary, as described below.
 - A pet workspace link opens only an HTTPS path on the configured host.
@@ -85,10 +84,9 @@ The HelloOrbit contract defines:
 - `GET /api/pqc/v1/desktop/alerts`
 - `POST /api/pqc/v1/desktop/voice/turn`, as a separate draft
 
-The contract has no refresh grant and no revoke route. The client currently
-uses `POST /api/pqc/v1/account/device/token` with a `refresh_token` grant and
-`POST /api/pqc/v1/account/device/revoke`. HelloOrbit has no cancel-device-code
-route. Local cancel therefore stops polling but cannot revoke the code.
+The contract has no refresh grant and no revoke route. The client no longer
+uses either operation. HelloOrbit has no cancel-device-code route. Local cancel
+therefore stops polling, but the code stays valid until it expires.
 
 The contract says the device and user codes last 600 seconds. The bearer lasts
 300 seconds. The poll interval starts at 5 seconds. `slow_down` adds 5 seconds,
@@ -136,8 +134,8 @@ real desktop or mobile Signals feature needs a real-data contract first.
 - The terminal device sign-in requests a code, opens the browser, polls, and
   stores the bearer in the OS keychain. A 401 clears a rejected saved token.
   A 404 or connection failure leaves the pet calm and retries with backoff.
-- The client supports a refresh token when a server returns one. It removes a
-  rejected refresh token and keeps the saved item during a network failure.
+- The client uses only the 300-second bearer and does not call a refresh grant
+  or a revoke route.
 - The default settings path can sign out and remove the local keychain item.
 - English text uses the built-in bitmap font. No font file or telemetry client
   is bundled.
@@ -174,7 +172,7 @@ therefore keeps all of these behaviors off.
 | `jittered-backoff` | Adds bounded random waits after failures | Failure and load tests that show less synchronized traffic without hiding outages |
 | `routing` | Sends one message per new alert through enabled direct integrations | Duplicate, retry, quiet-hour, and failure tests for each destination |
 | `integrations-panel` | Adds settings/tray UI, consent, delivery results, and signed JSON delivery | UI acceptance on each OS, secret cleanup, and delivery audit evidence |
-| `launch-sign-in-window` | Opens the sign-in window at launch, adds tray session state, and revokes on sign-out | A new HelloOrbit contract for refresh and revoke, plus real keychain and staging tests |
+| `launch-sign-in-window` | Opens the sign-in window at launch, adds tray session state, and removes the local token on sign-out | Staging device-flow evidence, keychain tests on each OS, and clear five-minute session copy |
 | `gpui-kit` spike | Optional example only. It does not replace the shipping UI | A separate UI decision. It is not a release dependency now |
 | `cpal` microphone | Dependency only on `origin/main` | Product authorization, OS permission handling, and a capture path |
 | Cloud voice client, PR #18 | `STARDUST_VOICE_V1=1` opts in the core client. The branch is not merged and has no production panel | A new response contract, server approval, STT approval, and an accessible UI |
@@ -186,10 +184,10 @@ therefore keeps all of these behaviors off.
 
 ### Product and contract gaps
 
-1. **The client is ahead of the session contract.** The client implements
-   refresh and revoke, but the HelloOrbit contract defines neither. The README
-   describes refresh behavior that the current staging contract cannot
-   provide. A contract-conforming sign-in therefore lasts at most 300 seconds.
+1. **The session contract is narrow.** HelloOrbit defines neither refresh nor
+   revoke. The client now uses only the 300-second bearer and removes the local
+   token on sign-out. The README and Privacy page describe that lifetime. The
+   staging proof is still missing.
 2. **The default host is not the contract host.** The default
    `https://helloorbit.app` is not the staging host, and the contract mounts no
    route on preview. A default user can see the calm unavailable state, not a
@@ -265,12 +263,8 @@ client and server disagree.
 
 ### Work
 
-- Decide whether refresh and revoke belong in desktop API v1. If they do, add
-  their request, response, errors, retention, and audit rules to the
-  HelloOrbit contract, then implement and test them.
-- If they do not belong in v1, make the client use the 300-second bearer only.
-  Remove claims that a refresh token extends the session. Keep local sign-out
-  working without a server revoke route.
+- Use the 300-second bearer only. Do not restore refresh or revoke claims
+  unless the HelloOrbit contract adds those operations.
 - Add a staging-only test run with an approved grant table. Cover approve,
   deny, pending, slow polling, expiry, reuse, membership denial, missing table,
   and flag-off responses.
@@ -289,7 +283,7 @@ client and server disagree.
 - A fresh device code reaches an approved, single-use bearer in staging.
 - Expired and reused grants fail.
 - Status and alerts stay within the bearer's organization.
-- Refresh and sign-out behavior matches the written contract and the README.
+- Session and sign-out behavior matches the written contract and the README.
 - The test run uses no production user account and no production desktop flag.
 
 ## Priority 2: Make the session one reliable state machine
@@ -305,7 +299,7 @@ handle part of the session. Users see one session, not separate features.
 ### Work
 
 - Define the states `SignedOut`, `RequestingCode`, `WaitingForApproval`,
-  `SignedIn`, `Refreshing`, `Expired`, `Unavailable`, and `Failed`.
+  `SignedIn`, `Expired`, `Unavailable`, and `Failed`.
 - Define one transition table for tray, settings, CLI, timer, and launch
   window events. Include duplicate clicks, cancel, deny, expiry, 401, 404,
   offline, keychain failure, and a late poll result.
@@ -313,9 +307,8 @@ handle part of the session. Users see one session, not separate features.
   any feature combination.
 - Stop silent config overwrite. Reload before a write, or make one process the
   owner and route CLI feature changes through it.
-- Make token expiry and refresh behavior visible without showing token data.
-  Explain the five-minute session limit when the server returns no refresh
-  token.
+- Make token expiry visible without showing token data. Explain the
+  five-minute session limit and when to sign in again.
 - Test real keychain behavior and account switching on Linux, macOS, and
   Windows. Keep the loopback tests, but do not treat them as OS evidence.
 
@@ -324,7 +317,7 @@ handle part of the session. Users see one session, not separate features.
 - Every entry point reaches the same state after the same event.
 - Demo mode never changes real credentials.
 - A failed keychain delete leaves the UI signed in and says why.
-- A failed refresh does not remove a usable item during a network outage.
+- A network failure does not remove a usable item.
 - An expired session gives one clear action and does not open repeated
   windows.
 - The README, Privacy page, and UI state the same session lifetime.
@@ -543,16 +536,8 @@ current dependency gate.
 - Do not send production alerts or approval decisions from a test run.
 - Do not put long-lived credentials in a mobile WebView.
 
-## Decision needed from the owner
+## Session contract
 
-Choose the session contract before implementation starts:
-
-1. Add refresh and revoke to HelloOrbit desktop API v1. This gives a better
-   desktop session, but it adds server scope and security review.
-2. Keep the current 300-second contract and remove refresh/revoke claims from
-   the client. This is smaller, but users must sign in again after expiry.
-
-The roadmap assumes the first choice for `launch-sign-in-window`, because the
-current window and README already promise refresh and revoke. If the owner
-chooses the second option, reduce Priority 1 and Priority 2 and keep the
-launch window off.
+This branch keeps the current 300-second contract and removes refresh/revoke
+from the client. Users sign in again after expiry. The launch window stays
+default-off until real keychain and staging evidence exists.
