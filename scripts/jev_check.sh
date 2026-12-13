@@ -11,6 +11,8 @@
 # Usage: scripts/jev_check.sh --stage pre-plan|pre-pr < summary.txt
 # Exit 0 verdict ok. Exit 3 verdict escalate (score >= 0.5, any error, missing key).
 #
+# JEV_TYPESAFE_KEY, or TYPESAFE_API_KEY from ~/cr-run-oss/load_jev_key.sh, is
+# required. Neither value is printed.
 # JEV_TYPESAFE_URL default: https://api.typesafe.ai/v1/systemone
 # JEV_TYPESAFE_MODEL default: jev-1.13.0
 # Those defaults are the 2026-10-21 client notes. This checkout has no live key
@@ -72,7 +74,7 @@ usage: scripts/jev_check.sh --stage pre-plan|pre-pr < summary.txt
 
 Reads a plain-text summary from stdin (1500 characters maximum).
 Prints one JSON object. Exit 0 is ok. Exit 3 is escalate.
-Does not print JEV_TYPESAFE_KEY.
+Does not print JEV_TYPESAFE_KEY or TYPESAFE_API_KEY.
 EOF
 }
 
@@ -137,7 +139,7 @@ if grep -Eq "^(diff --git|@@ |\\+\\+\\+ |--- a/)|BEGIN [A-Z ]*PRIVATE KEY|${live
   emit escalate '{"reason":"input-rejected"}'
 fi
 
-key=${JEV_TYPESAFE_KEY:-}
+key=${JEV_TYPESAFE_KEY:-${TYPESAFE_API_KEY:-}}
 if [[ -z "${key//[[:space:]]/}" ]]; then
   key=""
 fi
