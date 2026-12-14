@@ -55,11 +55,14 @@ pub const ROWS: [Row; 7] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignInStage {
     Idle,
+    Requesting,
     /// The device code was issued. `user_code` is the short code to type in
     /// the browser. It is not a secret.
     Waiting {
         user_code: String,
     },
+    Unavailable,
+    Expired,
     Failed,
 }
 
@@ -572,9 +575,15 @@ impl SettingsModel {
             focused: false,
         }];
         let status = match (&view.sign_in, view.signed_in) {
+            (SignInStage::Requesting, _) => tr(language, Msg::SignInRequesting).to_string(),
+            (SignInStage::Waiting { user_code }, _) if user_code.is_empty() => {
+                tr(language, Msg::SignInWaiting).to_string()
+            }
             (SignInStage::Waiting { user_code }, _) => {
                 format!("{}: {user_code}", tr(language, Msg::WaitingForApproval))
             }
+            (SignInStage::Unavailable, _) => tr(language, Msg::SignInUnavailable).to_string(),
+            (SignInStage::Expired, _) => tr(language, Msg::SignInExpired).to_string(),
             (SignInStage::Failed, _) => tr(language, Msg::SignInFailed).to_string(),
             (SignInStage::Idle, true) => {
                 format!("{} - {}", tr(language, Msg::SignedIn), view.server_host)
@@ -899,7 +908,10 @@ fn activate(row: Row, view: &SettingsView, forward: bool) -> SettingsAction {
         Row::Account => {
             if view.signed_in {
                 SettingsAction::SignOut
-            } else if matches!(view.sign_in, SignInStage::Waiting { .. }) {
+            } else if matches!(
+                view.sign_in,
+                SignInStage::Requesting | SignInStage::Waiting { .. }
+            ) {
                 SettingsAction::None
             } else {
                 SettingsAction::StartSignIn

@@ -69,6 +69,18 @@ impl Session {
         self.detail
     }
 
+    pub fn is_signed_in(&self) -> bool {
+        self.state == SessionState::SignedIn
+    }
+
+    pub fn is_active(&self) -> bool {
+        match self.state {
+            SessionState::RequestingCode | SessionState::WaitingForApproval => true,
+            SessionState::Unavailable => self.detail == Some(SessionDetail::Offline),
+            _ => false,
+        }
+    }
+
     /// Apply one event from any entry point. `now` is only read for expiry.
     pub fn apply(self, event: SessionEvent, now: DateTime<Utc>) -> Transition {
         use SessionEffect::{ClearSavedToken, CloseSignInWindow, RequestCode, StopPolling};
@@ -88,6 +100,20 @@ impl Session {
                 State::SignedOut,
                 [StopPolling, ClearSavedToken, CloseSignInWindow],
             ),
+            (State::SignedIn, Event::SessionExpired) => Transition::new(
+                State::Expired,
+                [StopPolling, ClearSavedToken, CloseSignInWindow],
+            ),
+            (State::SignedOut | State::Unavailable, Event::KeychainUnavailable) => {
+                Transition::with_detail(State::Unavailable, SessionDetail::KeychainFailed, [])
+            }
+            (State::RequestingCode | State::WaitingForApproval, Event::KeychainUnavailable) => {
+                Transition::with_detail(
+                    State::Unavailable,
+                    SessionDetail::KeychainFailed,
+                    [StopPolling],
+                )
+            }
             // A token found by a later keychain read is authoritative.
             (_, Event::ExistingToken { expires_at }) if expires_at > now => {
                 Transition::to(Session::signed_in(expires_at))
@@ -231,7 +257,9 @@ pub enum SessionEvent {
     CodeExpired,
     ServiceUnavailable,
     ServerRejected,
+    SessionExpired,
     KeychainFailed,
+    KeychainUnavailable,
     Cancel,
     SignOut,
     ExistingToken { expires_at: DateTime<Utc> },
@@ -422,6 +450,26 @@ mod tests {
             .clone()
             .apply(SessionEvent::ServiceUnavailable, now());
         assert_eq!(still_signed_in.session, signed_in);
+    }
+
+    #[test]
+    fn a_keychain_that_cannot_be_read_is_not_a_live_attempt() {
+        let keychain = Session::signed_out()
+            .apply(SessionEvent::KeychainUnavailable, now())
+            .session;
+        assert_eq!(keychain.state(), SessionState::Unavailable);
+        assert_eq!(keychain.detail(), Some(SessionDetail::KeychainFailed));
+        assert!(!keychain.is_active());
+
+        let waiting = Session::signed_out()
+            .apply(SessionEvent::StartSignIn, now())
+            .session
+            .apply(SessionEvent::CodeIssued, now())
+            .session;
+        let stopped = waiting.apply(SessionEvent::KeychainUnavailable, now());
+        assert_eq!(stopped.session.state(), SessionState::Unavailable);
+        assert_eq!(stopped.effects, [SessionEffect::StopPolling]);
+        assert!(!stopped.session.is_active());
     }
 
     #[test]

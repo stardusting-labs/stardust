@@ -6,16 +6,24 @@
 use crate::keychain::KeychainTokenStore;
 use crate::live::LivePet;
 use chrono::Utc;
-use stardust_core::api::{https_origin, resolve_server_base, verification_url, ENV_SERVER_URL};
+use stardust_core::api::{
+    https_origin, resolve_server_base, verification_url, OrbitError, ENV_SERVER_URL,
+};
 use stardust_core::config::Config;
 use stardust_core::http::HttpOrbitClient;
 use stardust_core::session::stored_from_response;
-use stardust_core::signin_window::{read_session, SessionRead};
+use stardust_core::session_state::{Session, SessionEffect, SessionEvent};
+use stardust_core::signin_window::{read_session, session_from_read, SessionRead};
 use stardust_core::token::TokenStore;
 
 /// Terminal sign-in for `stardust sign-in`.
 pub fn sign_in(config: &Config) -> Result<(), String> {
-    sign_in_with(config, &mut |user_code, url, origin| {
+    let live = LivePet::new(1.0);
+    let started = live.apply_session(SessionEvent::StartSignIn, Utc::now());
+    if !started.effects.contains(&SessionEffect::RequestCode) {
+        return Err("a sign-in is already running".to_string());
+    }
+    sign_in_with(config, &live, &mut |user_code, url, origin| {
         println!("Enter this code on the ORBIT account page: {user_code}");
         if let Some(url) = url {
             println!("{url}");
@@ -33,16 +41,36 @@ pub fn sign_in(config: &Config) -> Result<(), String> {
 /// and the https origin.
 pub type OnCode<'a> = dyn FnMut(&str, Option<&str>, Option<&str>) + 'a;
 
-/// Run the device flow. The page is opened in the browser after `on_code`
-/// returns.
-pub fn sign_in_with(config: &Config, on_code: &mut OnCode<'_>) -> Result<(), String> {
+/// Run the device flow through the shared session machine. The page is opened
+/// in the browser after `on_code` returns.
+pub fn sign_in_with(
+    config: &Config,
+    live: &LivePet,
+    on_code: &mut OnCode<'_>,
+) -> Result<(), String> {
+    if !matches!(
+        live.session().as_ref().map(Session::state),
+        Some(stardust_core::session_state::SessionState::RequestingCode)
+    ) {
+        return Err("start sign-in through the session first".to_string());
+    }
     let base = resolve_server_base(
         config.server_base_url(),
         std::env::var(ENV_SERVER_URL).ok().as_deref(),
     )
-    .map_err(|err| err.to_string())?;
-    let client = HttpOrbitClient::new(&base).map_err(|err| err.to_string())?;
-    let started = client.start_device_code().map_err(|err| err.to_string())?;
+    .map_err(|err| {
+        live.apply_session(SessionEvent::ServiceUnavailable, Utc::now());
+        err.to_string()
+    })?;
+    let client = HttpOrbitClient::new(&base).map_err(|err| {
+        live.apply_session(SessionEvent::ServiceUnavailable, Utc::now());
+        err.to_string()
+    })?;
+    let started = client.start_device_code().map_err(|err| {
+        live.apply_session(session_event_for_error(&err), Utc::now());
+        err.to_string()
+    })?;
+    live.apply_session(SessionEvent::CodeIssued, Utc::now());
     let url = verification_url(&base, &started);
     let origin = https_origin(&base);
     on_code(&started.user_code, url.as_deref(), origin.as_deref());
@@ -51,18 +79,42 @@ pub fn sign_in_with(config: &Config, on_code: &mut OnCode<'_>) -> Result<(), Str
     }
     let approved = client
         .wait_for_device_token(&started.device_code, started.expires_in, started.interval)
-        .map_err(|err| err.to_string())?;
-    let stored = stored_from_response(approved, Utc::now()).map_err(|err| err.to_string())?;
-    KeychainTokenStore::new()
-        .store(&stored)
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| {
+            live.apply_session(session_event_for_error(&err), Utc::now());
+            err.to_string()
+        })?;
+    let stored = stored_from_response(approved, Utc::now()).map_err(|err| {
+        live.apply_session(session_event_for_error(&err), Utc::now());
+        err.to_string()
+    })?;
+    KeychainTokenStore::new().store(&stored).map_err(|err| {
+        live.apply_session(SessionEvent::KeychainFailed, Utc::now());
+        err.to_string()
+    })?;
+    live.apply_session(
+        SessionEvent::Approved {
+            expires_at: stored.expires_at(),
+        },
+        Utc::now(),
+    );
     Ok(())
+}
+
+pub(crate) fn session_event_for_error(err: &OrbitError) -> SessionEvent {
+    match err {
+        OrbitError::Denied => SessionEvent::Denied,
+        OrbitError::Expired => SessionEvent::CodeExpired,
+        OrbitError::Unauthorized => SessionEvent::ServerRejected,
+        _ => SessionEvent::ServiceUnavailable,
+    }
 }
 
 /// `stardust sign-out`. Desktop API v1 has no revoke route, so this only
 /// deletes the local keychain record.
 pub fn sign_out(_config: Option<&Config>) -> Result<(), String> {
     clear_keychain_token()?;
+    let live = LivePet::new(1.0);
+    live.apply_session(SessionEvent::SignOut, Utc::now());
     println!("Signed out. The access token was removed from the system keychain.");
     Ok(())
 }
@@ -73,18 +125,36 @@ pub fn clear_keychain_token() -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
-pub fn signed_in() -> bool {
-    KeychainTokenStore::new()
-        .load(Utc::now())
-        .ok()
-        .flatten()
-        .is_some()
-}
-
 /// What the keychain holds. Unlike [`signed_in`] this tells a keychain that
 /// could not be read from one with no record.
 pub fn session() -> SessionRead {
     read_session(&KeychainTokenStore::new(), Utc::now())
+}
+
+pub fn adopt_session(live: &LivePet, read: SessionRead, now: chrono::DateTime<Utc>) -> Session {
+    match read {
+        SessionRead::Usable { until: Some(until) } => {
+            let session = live
+                .apply_session(SessionEvent::ExistingToken { expires_at: until }, now)
+                .session;
+            live.note_session(Some(until));
+            session
+        }
+        SessionRead::Missing => {
+            let session = Session::signed_out();
+            live.set_session(session.clone());
+            session
+        }
+        SessionRead::Unreadable => {
+            live.apply_session(SessionEvent::KeychainUnavailable, now)
+                .session
+        }
+        SessionRead::Usable { until: None } => {
+            let session = session_from_read(read, now);
+            live.set_session(session.clone());
+            session
+        }
+    }
 }
 
 /// Sign out with the launch sign-in window on, from the tray or the settings
@@ -98,10 +168,9 @@ pub fn begin_sign_out(tokens: &dyn TokenStore, live: &LivePet) -> Result<(), Str
         return Ok(());
     }
     tokens.clear().map_err(|err| err.to_string())?;
+    live.apply_session(SessionEvent::SignOut, Utc::now());
     live.queue_sign_out();
     live.request_cancel();
-    live.note_session(None);
-    live.set_signed_in(false);
     live.set_observed(stardust_core::pet::ObservedCheck::SignedOut);
     Ok(())
 }

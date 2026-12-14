@@ -30,9 +30,10 @@ use stardust_core::position::ScreenPoint;
 use stardust_core::route::Router;
 use stardust_core::schedule::{parse_timezone, FireSource};
 use stardust_core::session::{current_access, stored_from_response, Access};
+use stardust_core::session_state::{SessionEvent, SessionState};
 use stardust_core::signin_window::{SessionRead, SignInEnd};
 use stardust_core::text::{menu_text, test_send_target};
-use stardust_core::token::{StoredToken, TokenStore};
+use stardust_core::token::TokenStore;
 use std::cell::RefCell;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
@@ -713,26 +714,25 @@ fn timer_request_with(
             return None;
         }
         return match id {
-            "sign-in" => match read_session() {
-                SessionRead::Usable { until } => {
-                    live.note_session(until);
-                    live.set_signed_in(true);
+            "sign-in" => {
+                let read = read_session();
+                if read == SessionRead::Unreadable {
+                    eprintln!(
+                        "stardust: could not read the system keychain; unlock it and try again"
+                    );
+                }
+                let session = crate::signin::adopt_session(live, read, Utc::now());
+                if session.is_signed_in() {
                     if live.observed() == ObservedCheck::SignedOut {
                         live.set_observed(ObservedCheck::Waiting);
                     }
                     None
-                }
-                SessionRead::Missing => {
-                    live.set_signed_in(false);
+                } else if read == SessionRead::Missing {
                     Some(TimerRequest::Connect)
-                }
-                SessionRead::Unreadable => {
-                    eprintln!(
-                        "stardust: could not read the system keychain; unlock it and try again"
-                    );
+                } else {
                     None
                 }
-            },
+            }
             "sign-out" => Some(TimerRequest::SignOut),
             _ => None,
         };
@@ -740,9 +740,8 @@ fn timer_request_with(
     if features.auto_sign_in && id == "sign-in" {
         // Not known yet: look now, on the click, rather than at start.
         let signed_in = live.signed_in().unwrap_or_else(|| {
-            let found = crate::signin::signed_in();
-            live.set_signed_in(found);
-            found
+            let session = crate::signin::adopt_session(live, crate::signin::session(), Utc::now());
+            session.is_signed_in()
         });
         if !signed_in {
             return Some(TimerRequest::Connect);
@@ -762,13 +761,20 @@ fn run_requests<S: TokenStore + SecretStore>(
     inbox: &Inbox,
     flow: &mut Option<DeviceFlow>,
 ) {
-    if live.take_sign_out().is_some() {
-        if !live.demo() {
-            finish_sign_out(tokens);
-        }
+    let signed_out = live.take_sign_out().is_some();
+    let mut clear_token = live.take_clear_token_request();
+    if signed_out {
+        let transition = live.apply_session(SessionEvent::SignOut, Utc::now());
+        clear_token |= transition
+            .effects
+            .contains(&stardust_core::session_state::SessionEffect::ClearSavedToken);
+    }
+    if clear_token && !live.demo() {
+        finish_sign_out(tokens);
+    }
+    if signed_out {
         // A check that was running at sign-out may have marked this
         // computer signed in again.
-        live.set_signed_in(false);
         live.set_observed(ObservedCheck::SignedOut);
         inbox.push(UiMsg::Pet);
     }
@@ -779,6 +785,7 @@ fn run_requests<S: TokenStore + SecretStore>(
     if requests.cancel {
         let dropped = flow.take().is_some();
         live.set_phase(FlowPhase::Idle);
+        live.apply_session(SessionEvent::Cancel, Utc::now());
         if dropped {
             inbox.push(UiMsg::Pet);
         }
@@ -836,6 +843,17 @@ fn start_flow(
     flow: &mut Option<DeviceFlow>,
     attempt: u64,
 ) {
+    let started_session = live.apply_session(SessionEvent::StartSignIn, Utc::now());
+    if !started_session
+        .effects
+        .contains(&stardust_core::session_state::SessionEffect::RequestCode)
+        && !matches!(
+            started_session.session.state(),
+            SessionState::RequestingCode | SessionState::WaitingForApproval
+        )
+    {
+        return;
+    }
     let (server_base, for_window) = {
         let loaded = config.lock().unwrap_or_else(|err| err.into_inner());
         (
@@ -848,6 +866,7 @@ fn start_flow(
         // also launch one. The Open row is a click away.
         Ok(started) if for_window => {
             let started = started.for_window(attempt);
+            live.apply_session(SessionEvent::CodeIssued, Utc::now());
             live.set_phase(FlowPhase::Waiting {
                 user_code: started.user_code().to_string(),
             });
@@ -861,6 +880,7 @@ fn start_flow(
         }
         Ok(started) => {
             let user_code = started.user_code().to_string();
+            live.apply_session(SessionEvent::CodeIssued, Utc::now());
             live.set_phase(FlowPhase::Waiting {
                 user_code: user_code.clone(),
             });
@@ -877,6 +897,7 @@ fn start_flow(
         }
         Err(err) => {
             eprintln!("stardust: sign-in: {err}");
+            live.apply_session(crate::signin::session_event_for_error(&err), Utc::now());
             live.set_phase(FlowPhase::Idle);
             inbox.push(UiMsg::Pet);
             inbox.push(UiMsg::SignIn(if for_window {
@@ -912,38 +933,48 @@ fn step_flow(
     let step = current.step(client, now, entropy());
     let phase = match step {
         FlowStep::Wait(_) => return,
-        FlowStep::Pending(_) => FlowPhase::Waiting { user_code },
-        FlowStep::Offline(_) => FlowPhase::Offline { user_code },
+        FlowStep::Pending(_) => {
+            live.apply_session(SessionEvent::PollPending, Utc::now());
+            FlowPhase::Waiting { user_code }
+        }
+        FlowStep::Offline(_) => {
+            live.apply_session(SessionEvent::PollOffline, Utc::now());
+            FlowPhase::Offline { user_code }
+        }
         FlowStep::Approved(token) => {
             *flow = None;
             live.set_phase(FlowPhase::Idle);
             let stored = stored_from_response(token, Utc::now());
-            let until = stored.as_ref().ok().map(StoredToken::expires_at);
-            let (saved, end) = match stored {
-                Ok(stored) => (
-                    tokens.store(&stored).map_err(|err| err.to_string()),
-                    SignInEnd::KeychainFailed,
-                ),
-                Err(err) => (Err(err.to_string()), SignInEnd::from_error(&err)),
-            };
-            match saved {
-                Ok(()) => {
-                    if let Some(until) = until {
-                        live.note_session(Some(until));
+            match stored {
+                Ok(stored) => {
+                    let expires_at = stored.expires_at();
+                    if let Err(err) = tokens.store(&stored) {
+                        eprintln!("stardust: sign-in: {err}");
+                        live.apply_session(SessionEvent::KeychainFailed, Utc::now());
+                        inbox.push(UiMsg::Pet);
+                        inbox.push(UiMsg::SignIn(ended_update(
+                            attempt,
+                            SignInEnd::KeychainFailed,
+                        )));
+                        return;
                     }
-                    if attempt.is_some() {
-                        // A new attempt asked for while this poll was out has
-                        // no purpose now. This thread is also the one that
-                        // takes requests, so it cannot race a flow starting.
-                        live.request_cancel();
+                    let transition =
+                        live.apply_session(SessionEvent::Approved { expires_at }, Utc::now());
+                    if transition.session.is_signed_in() {
+                        if attempt.is_some() {
+                            // A new attempt asked for while this poll was out
+                            // has no purpose now.
+                            live.request_cancel();
+                        }
+                        live.set_observed(ObservedCheck::Waiting);
+                        inbox.push(UiMsg::Pet);
+                        inbox.push(UiMsg::SignIn(SignInUpdate::Done));
                     }
-                    live.set_signed_in(true);
-                    live.set_observed(ObservedCheck::Waiting);
-                    inbox.push(UiMsg::Pet);
-                    inbox.push(UiMsg::SignIn(SignInUpdate::Done));
                 }
                 Err(err) => {
+                    let end = SignInEnd::from_error(&err);
                     eprintln!("stardust: sign-in: {err}");
+                    live.apply_session(session_event_for_end(end), Utc::now());
                     inbox.push(UiMsg::Pet);
                     inbox.push(UiMsg::SignIn(ended_update(attempt, end)));
                 }
@@ -952,13 +983,12 @@ fn step_flow(
         }
         FlowStep::Ended(err) => {
             *flow = None;
+            let end = SignInEnd::from_error(&err);
             eprintln!("stardust: sign-in: {err}");
+            live.apply_session(session_event_for_end(end), Utc::now());
             live.set_phase(FlowPhase::Idle);
             inbox.push(UiMsg::Pet);
-            inbox.push(UiMsg::SignIn(ended_update(
-                attempt,
-                SignInEnd::from_error(&err),
-            )));
+            inbox.push(UiMsg::SignIn(ended_update(attempt, end)));
             return;
         }
     };
@@ -974,6 +1004,15 @@ fn ended_update(attempt: Option<u64>, end: SignInEnd) -> SignInUpdate {
     match attempt {
         Some(attempt) => SignInUpdate::Ended { attempt, end },
         None => SignInUpdate::Failed,
+    }
+}
+
+fn session_event_for_end(end: SignInEnd) -> SessionEvent {
+    match end {
+        SignInEnd::Denied => SessionEvent::Denied,
+        SignInEnd::Expired => SessionEvent::CodeExpired,
+        SignInEnd::Offline | SignInEnd::Unavailable => SessionEvent::ServiceUnavailable,
+        SignInEnd::KeychainFailed => SessionEvent::KeychainFailed,
     }
 }
 
@@ -1146,7 +1185,12 @@ async fn run_check<S: TokenStore + SecretStore>(
     let token = if require_token {
         match current_access(tokens, now, false) {
             Access::Ready { token } => {
-                live.note_session(Some(token.expires_at()));
+                live.apply_session(
+                    SessionEvent::ExistingToken {
+                        expires_at: token.expires_at(),
+                    },
+                    now,
+                );
                 Some(token)
             }
             Access::SignedOut => {
@@ -1192,7 +1236,12 @@ async fn run_check<S: TokenStore + SecretStore>(
                 item_count,
                 high_severity,
             });
-            live.set_signed_in(true);
+            if !require_token && live.session().is_none() {
+                // A live check already adopted its bearer above. A demo or
+                // mock check has none; only establish its initial session,
+                // never replace a sign-in that is already running.
+                live.set_signed_in(true);
+            }
             let local = now.with_timezone(&schedule.timezone());
             let quiet = schedule.is_quiet_at(local);
             let manual = matches!(kind, CheckKind::Manual);
@@ -1284,6 +1333,12 @@ async fn run_check<S: TokenStore + SecretStore>(
         Err(err) => match err {
             OrbitError::Unauthorized | OrbitError::Expired => {
                 let _ = stardust_core::token::TokenStore::clear(tokens);
+                let event = if err == OrbitError::Expired {
+                    SessionEvent::SessionExpired
+                } else {
+                    SessionEvent::ServerRejected
+                };
+                live.apply_session(event, Utc::now());
                 soft_signal(
                     config,
                     path,
@@ -1345,7 +1400,7 @@ fn soft_signal(
     let already_signing_in = window_flag && notice == Notice::SignedOut && live.sign_in_active();
     live.set_observed(observed);
     if notice == Notice::SignedOut {
-        live.set_signed_in(false);
+        mark_session_signed_out(live);
     }
     let manual = matches!(kind, CheckKind::Manual);
     CheckSignal {
@@ -1353,6 +1408,16 @@ fn soft_signal(
         publish: (manual || previous != observed) && !already_signing_in,
         soften,
         posts: None,
+    }
+}
+
+fn mark_session_signed_out(live: &LivePet) {
+    let Some(session) = live.session() else {
+        live.set_signed_in(false);
+        return;
+    };
+    if session.is_signed_in() {
+        live.apply_session(SessionEvent::SignOut, Utc::now());
     }
 }
 
@@ -1462,9 +1527,9 @@ fn print_lines(lines: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::{
-        demo_sign_out_refused, finish_sign_out_on_quit, first_run_connect, plan_next, run_check,
-        run_requests, soft_signal, start_flow, step_flow, timer_request, timer_request_with,
-        Backend, TimerRequest,
+        demo_sign_out_refused, finish_sign_out_on_quit, first_run_connect, open_backend, plan_next,
+        run_check, run_requests, soft_signal, start_flow, step_flow, timer_request,
+        timer_request_with, Backend, TimerRequest,
     };
     use crate::inbox::{Inbox, SignInUpdate, UiMsg};
     use crate::live::LivePet;
@@ -1479,6 +1544,7 @@ mod tests {
     use stardust_core::integrations::{SecretError, SecretStore};
     use stardust_core::pet::ObservedCheck;
     use stardust_core::policy::Notice;
+    use stardust_core::session_state::{SessionEvent, SessionState};
     use stardust_core::signin_window::{SessionRead, SignInEnd};
     use stardust_core::token::{MemoryTokenStore, StoredToken, TokenError, TokenStore};
     use std::path::Path;
@@ -2287,6 +2353,38 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || serve_forever(&listener, script));
         base
+    }
+
+    #[test]
+    fn a_tokenless_check_does_not_replace_an_active_sign_in() {
+        let now = Utc::now();
+        let live = LivePet::new(1.0);
+        live.apply_session(SessionEvent::StartSignIn, now);
+        let config = config_on("http://127.0.0.1:1", &[]);
+        let backend = open_backend(true, "http://127.0.0.1:1").unwrap();
+        let store = TestStore::new();
+        let path = std::env::temp_dir()
+            .join(format!("stardust-test-{}", uuid::Uuid::new_v4()))
+            .join("config.json");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let signal = runtime.block_on(run_check(
+            &backend,
+            &config,
+            &path,
+            &store,
+            &live,
+            &mut stardust_core::route::Router::new(),
+            &CheckKind::Manual,
+            false,
+        ));
+        assert!(signal.publish);
+        assert_eq!(
+            live.session().map(|session| session.state()),
+            Some(SessionState::RequestingCode)
+        );
     }
 
     #[test]
