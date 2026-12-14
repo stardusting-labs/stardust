@@ -20,7 +20,7 @@ use stardust_core::config::{default_config_path, load_config, save_config, Confi
 use stardust_core::connect::{DeviceFlow, FlowPhase, FlowStep};
 use stardust_core::consent::{destination_host, needs_consent};
 use stardust_core::delivery::{outcome_of_test, Outcome};
-use stardust_core::http::{HttpOrbitClient, Revoke};
+use stardust_core::http::HttpOrbitClient;
 use stardust_core::i18n::Language;
 use stardust_core::integrations::{IntegrationRecord, SecretStore};
 use stardust_core::outbound::{prepare_posts, DeliveryNote, DeliveryWindow};
@@ -29,7 +29,7 @@ use stardust_core::policy::{calm_notice_in, present, Notice};
 use stardust_core::position::ScreenPoint;
 use stardust_core::route::Router;
 use stardust_core::schedule::{parse_timezone, FireSource};
-use stardust_core::session::{current_access, stored_from_response, Access, Refresher};
+use stardust_core::session::{current_access, stored_from_response, Access};
 use stardust_core::signin_window::{SessionRead, SignInEnd};
 use stardust_core::text::{menu_text, test_send_target};
 use stardust_core::token::{StoredToken, TokenStore};
@@ -186,8 +186,7 @@ fn feature_lines(config: &Config, action: FeatureAction) -> Vec<String> {
 }
 
 /// `--demo` makes no use of a sign-in, so under the launch sign-in window flag
-/// it must not delete a real one or ask ORBIT to revoke it. With the flag off
-/// the command stays as it was.
+/// it must not delete a real one. With the flag off the command stays as it was.
 fn demo_sign_out_refused(demo: bool, config: Option<&Config>) -> bool {
     demo && config.is_some_and(|config| config.features().launch_sign_in_window)
 }
@@ -763,10 +762,8 @@ fn run_requests<S: TokenStore + SecretStore>(
     inbox: &Inbox,
     flow: &mut Option<DeviceFlow>,
 ) {
-    if let Some(ticket) = live.take_sign_out() {
-        if let Backend::Live(client) = backend {
-            finish_sign_out(client, tokens, ticket.refresh_token());
-        }
+    if live.take_sign_out().is_some() {
+        finish_sign_out(tokens);
         // A check that was running at sign-out may have marked this
         // computer signed in again.
         live.set_signed_in(false);
@@ -798,12 +795,11 @@ fn run_requests<S: TokenStore + SecretStore>(
 }
 
 /// Quit can land while a long check holds up the timer, right after Sign out.
-/// The tray already said signed out, so finish it: otherwise the refresh token
-/// is never revoked, and a record that check saved would sign the next launch
-/// back in. Only under the launch sign-in window flag; the other flags keep
-/// what they do today.
+/// The tray already said signed out, so delete any record the check saved.
+/// Only under the launch sign-in window flag; the other flags keep what they
+/// do today.
 fn finish_sign_out_on_quit(
-    backend: &Backend,
+    _backend: &Backend,
     config: &Mutex<Config>,
     tokens: &dyn TokenStore,
     live: &LivePet,
@@ -816,40 +812,17 @@ fn finish_sign_out_on_quit(
     if !window_flag {
         return;
     }
-    if let Backend::Live(client) = backend {
-        if let Some(ticket) = live.take_sign_out() {
-            finish_sign_out(client, tokens, ticket.refresh_token());
-        }
+    if live.take_sign_out().is_some() {
+        finish_sign_out(tokens);
     }
 }
 
 /// The settings window already deleted the keychain record. A check that was
-/// running then may have saved a rotated one, so delete again and revoke
-/// every refresh token seen. A server without the revoke route answers 404,
-/// which is fine.
-fn finish_sign_out(client: &HttpOrbitClient, tokens: &dyn TokenStore, refresh: Option<&str>) {
-    let rotated = tokens
-        .load(Utc::now())
-        .ok()
-        .flatten()
-        .and_then(|token| token.refresh_token().map(str::to_string));
+/// running then may have saved a new one, so delete again. Desktop API v1 has
+/// no server revoke route.
+fn finish_sign_out(tokens: &dyn TokenStore) {
     if let Err(err) = tokens.clear() {
         eprintln!("stardust: could not sign out: {err}");
-    }
-    let mut presented: Vec<&str> = refresh.into_iter().collect();
-    if let Some(rotated) = rotated.as_deref() {
-        if !presented.contains(&rotated) {
-            presented.push(rotated);
-        }
-    }
-    for token in presented {
-        match client.revoke_refresh_token(token) {
-            Revoke::Revoked => eprintln!("stardust: ORBIT revoked the refresh token"),
-            Revoke::Unsupported => {}
-            Revoke::Unreachable => {
-                eprintln!("stardust: ORBIT could not be reached to revoke the refresh token");
-            }
-        }
     }
 }
 
@@ -942,9 +915,8 @@ fn step_flow(
         FlowStep::Approved(token) => {
             *flow = None;
             live.set_phase(FlowPhase::Idle);
-            let refresh = token.refresh_token.clone();
             let stored = stored_from_response(token, Utc::now());
-            let until = stored.as_ref().ok().map(StoredToken::usable_until);
+            let until = stored.as_ref().ok().map(StoredToken::expires_at);
             let (saved, end) = match stored {
                 Ok(stored) => (
                     tokens.store(&stored).map_err(|err| err.to_string()),
@@ -955,7 +927,7 @@ fn step_flow(
             match saved {
                 Ok(()) => {
                     if let Some(until) = until {
-                        live.note_session(until);
+                        live.note_session(Some(until));
                     }
                     if attempt.is_some() {
                         // A new attempt asked for while this poll was out has
@@ -970,11 +942,6 @@ fn step_flow(
                 }
                 Err(err) => {
                     eprintln!("stardust: sign-in: {err}");
-                    if let (Some(_), Some(refresh)) = (attempt, refresh.as_deref()) {
-                        // This token is about to be dropped, so nothing could
-                        // revoke it later.
-                        let _ = client.revoke_refresh_token(refresh);
-                    }
                     inbox.push(UiMsg::Pet);
                     inbox.push(UiMsg::SignIn(ended_update(attempt, end)));
                 }
@@ -1174,12 +1141,10 @@ async fn run_check<S: TokenStore + SecretStore>(
             .unwrap_or_else(|_| stardust_core::api::DEFAULT_SERVER_BASE.to_string());
         (loaded.schedule().clone(), server_base)
     };
-    let refresher = client.refresher();
     let token = if require_token {
-        match current_access(tokens, refresher, now, false) {
-            Access::Ready { token, unsaved, .. } => {
-                note_unsaved(unsaved);
-                live.note_session(token.usable_until());
+        match current_access(tokens, now, false) {
+            Access::Ready { token } => {
+                live.note_session(Some(token.expires_at()));
                 Some(token)
             }
             Access::SignedOut => {
@@ -1193,18 +1158,6 @@ async fn run_check<S: TokenStore + SecretStore>(
                     false,
                 );
             }
-            Access::Unavailable(err) => {
-                eprintln!("stardust: {err}");
-                return soft_signal(
-                    config,
-                    path,
-                    live,
-                    kind,
-                    &server_base,
-                    Notice::Unavailable,
-                    true,
-                );
-            }
         }
     } else {
         None
@@ -1213,24 +1166,7 @@ async fn run_check<S: TokenStore + SecretStore>(
         .as_ref()
         .map(|token| token.access_token())
         .unwrap_or("");
-    let mut result = perform_check(client, access_token, now, &schedule, kind, &server_base).await;
-    if require_token && matches!(result, Err(OrbitError::Unauthorized)) {
-        if let Access::Ready { token, unsaved, .. } =
-            current_access(tokens, refresher, Utc::now(), true)
-        {
-            note_unsaved(unsaved);
-            live.note_session(token.usable_until());
-            result = perform_check(
-                client,
-                token.access_token(),
-                now,
-                &schedule,
-                kind,
-                &server_base,
-            )
-            .await;
-        }
-    }
+    let result = perform_check(client, access_token, now, &schedule, kind, &server_base).await;
     match result {
         Ok(outcome) => {
             let item_count = u32::try_from(outcome.items.len()).unwrap_or(u32::MAX);
@@ -1377,14 +1313,6 @@ async fn run_check<S: TokenStore + SecretStore>(
     }
 }
 
-fn note_unsaved(unsaved: bool) {
-    if unsaved {
-        eprintln!(
-            "stardust: the keychain did not take the renewed sign-in; the next renewal will ask to sign in again"
-        );
-    }
-}
-
 fn soft_signal(
     config: &Mutex<Config>,
     path: &Path,
@@ -1447,15 +1375,6 @@ fn open_backend(demo: bool, base: &str) -> Result<Backend, String> {
 enum Backend {
     Demo(MockOrbitClient),
     Live(HttpOrbitClient),
-}
-
-impl Backend {
-    fn refresher(&self) -> Option<&dyn Refresher> {
-        match self {
-            Self::Demo(_) => None,
-            Self::Live(client) => Some(client),
-        }
-    }
 }
 
 impl DesktopApi for Backend {
@@ -1550,7 +1469,7 @@ mod tests {
     use crate::mock_orbit::{serve_forever, Script};
     use crate::testmock::MockOrbit;
     use chrono::{DateTime, Utc};
-    use stardust_core::api::{PATH_DEVICE_CODE, PATH_DEVICE_REVOKE, PATH_DEVICE_TOKEN};
+    use stardust_core::api::{PATH_DEVICE_CODE, PATH_DEVICE_TOKEN};
     use stardust_core::check::{CheckKind, BACKOFF_CAP};
     use stardust_core::config::{parse_config, Config, Feature};
     use stardust_core::connect::{DeviceFlow, FlowPhase};
@@ -1615,13 +1534,10 @@ mod tests {
         )
     }
 
-    fn token_body(refresh: Option<&str>) -> String {
+    fn token_body() -> String {
         let stamp = Utc::now().timestamp_millis() + 300_000;
-        let refresh = refresh.map_or(String::new(), |token| {
-            format!(r#","refresh_token":"{token}""#)
-        });
         format!(
-            r#"{{"token":"access-1","access_token":"access-1","token_type":"Bearer","expires_in":300,"expires_at_epoch_ms":{stamp}{refresh}}}"#
+            r#"{{"token":"access-1","access_token":"access-1","token_type":"Bearer","expires_in":300,"expires_at_epoch_ms":{stamp}}}"#
         )
     }
 
@@ -1633,7 +1549,6 @@ mod tests {
         MockOrbit::start(move |path, _| match path {
             PATH_DEVICE_CODE => (200, code_body()),
             PATH_DEVICE_TOKEN => poll(),
-            PATH_DEVICE_REVOKE => (200, "{}".to_string()),
             _ => (404, String::new()),
         })
     }
@@ -1745,7 +1660,7 @@ mod tests {
 
     #[test]
     fn approval_stores_the_token_and_reports_done() {
-        let orbit = server(|| (200, token_body(Some("refresh-1"))));
+        let orbit = server(|| (200, token_body()));
         let config = config_on(orbit.base(), &[Feature::LaunchSignInWindow]);
         let backend = backend(orbit.base());
         let (live, inbox, store) = (LivePet::new(1.0), Inbox::new(), TestStore::new());
@@ -1768,14 +1683,12 @@ mod tests {
         assert_eq!(live.observed(), ObservedCheck::Waiting);
         let saved = store.load(Utc::now()).unwrap().unwrap();
         assert_eq!(saved.access_token(), "access-1");
-        assert_eq!(saved.refresh_token(), Some("refresh-1"));
         assert!(matches!(updates(&inbox).as_slice(), [SignInUpdate::Done]));
-        assert_eq!(orbit.count(PATH_DEVICE_REVOKE), 0);
     }
 
     #[test]
-    fn a_keychain_that_will_not_save_reports_it_and_revokes_the_dropped_token() {
-        let orbit = server(|| (200, token_body(Some("refresh-1"))));
+    fn a_keychain_that_will_not_save_reports_it_without_another_request() {
+        let orbit = server(|| (200, token_body()));
         let config = config_on(orbit.base(), &[Feature::LaunchSignInWindow]);
         let backend = backend(orbit.base());
         let (live, inbox) = (LivePet::new(1.0), Inbox::new());
@@ -1804,8 +1717,8 @@ mod tests {
             [SignInUpdate::Ended { attempt: stamped, end: SignInEnd::KeychainFailed }]
                 if *stamped == attempt
         ));
-        assert_eq!(orbit.count(PATH_DEVICE_REVOKE), 1);
-        assert!(orbit.bodies(PATH_DEVICE_REVOKE)[0].contains("refresh-1"));
+        assert_eq!(orbit.count(PATH_DEVICE_CODE), 1);
+        assert_eq!(orbit.count(PATH_DEVICE_TOKEN), 1);
     }
 
     #[test]
@@ -2091,21 +2004,16 @@ mod tests {
     }
 
     #[test]
-    fn sign_out_during_a_sign_in_drops_the_flow_and_revokes_the_saved_token() {
-        let orbit = server(|| (200, token_body(None)));
+    fn sign_out_during_a_sign_in_drops_the_flow_and_clears_the_saved_token() {
+        let orbit = server(|| (200, token_body()));
         let config = config_on(orbit.base(), &[Feature::LaunchSignInWindow]);
         let backend = backend(orbit.base());
         let (live, inbox, store) = (LivePet::new(1.0), Inbox::new(), TestStore::new());
         let now = Utc::now();
         store
             .store(
-                &StoredToken::issue(
-                    "access-0",
-                    Some("refresh-0".to_string()),
-                    now + chrono::TimeDelta::seconds(100),
-                    now,
-                )
-                .unwrap(),
+                &StoredToken::issue("access-0", now + chrono::TimeDelta::seconds(100), now)
+                    .unwrap(),
             )
             .unwrap();
         let mut flow = None;
@@ -2136,8 +2044,7 @@ mod tests {
         assert_eq!(live.phase(), FlowPhase::Idle);
         assert_eq!(live.signed_in(), Some(false));
         assert_eq!(live.observed(), ObservedCheck::SignedOut);
-        assert_eq!(orbit.count(PATH_DEVICE_REVOKE), 1);
-        assert!(orbit.bodies(PATH_DEVICE_REVOKE)[0].contains("refresh-0"));
+        assert_eq!(orbit.count(PATH_DEVICE_CODE), 1);
         assert_eq!(orbit.count(PATH_DEVICE_TOKEN), 0);
     }
 
@@ -2217,7 +2124,7 @@ mod tests {
 
     #[test]
     fn an_approval_during_a_new_request_starts_nothing_more() {
-        let orbit = server(|| (200, token_body(None)));
+        let orbit = server(|| (200, token_body()));
         let config = config_on(orbit.base(), &[Feature::LaunchSignInWindow]);
         let backend = backend(orbit.base());
         let (live, inbox, store) = (LivePet::new(1.0), Inbox::new(), TestStore::new());
@@ -2259,7 +2166,7 @@ mod tests {
 
     #[test]
     fn with_only_auto_sign_in_an_approval_leaves_a_waiting_request_alone() {
-        let orbit = server(|| (200, token_body(None)));
+        let orbit = server(|| (200, token_body()));
         let config = config_on(orbit.base(), &[Feature::AutoSignIn]);
         let backend = backend(orbit.base());
         let (live, inbox, store) = (LivePet::new(1.0), Inbox::new(), TestStore::new());
@@ -2280,7 +2187,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_out_then_quit_still_revokes_and_deletes_under_the_flag_only() {
+    fn sign_out_then_quit_still_deletes_under_the_flag_only() {
         for (features, finished) in [
             (&[Feature::LaunchSignInWindow][..], true),
             (&[Feature::AutoSignIn][..], false),
@@ -2290,29 +2197,21 @@ mod tests {
             let backend = backend(orbit.base());
             let (live, store) = (LivePet::new(1.0), TestStore::new());
             let now = Utc::now();
-            live.queue_sign_out(Some("refresh-0"));
-            // A check that was running saved a rotated record after the delete.
+            live.queue_sign_out();
+            // A check that was running saved a record after the delete.
             store
                 .store(
-                    &StoredToken::issue(
-                        "access-1",
-                        Some("refresh-1".to_string()),
-                        now + chrono::TimeDelta::seconds(100),
-                        now,
-                    )
-                    .unwrap(),
+                    &StoredToken::issue("access-1", now + chrono::TimeDelta::seconds(100), now)
+                        .unwrap(),
                 )
                 .unwrap();
             finish_sign_out_on_quit(&backend, &config, &store, &live);
             assert_eq!(store.load(now).unwrap().is_none(), finished, "{features:?}");
-            let revoked = orbit.bodies(PATH_DEVICE_REVOKE);
+            assert_eq!(orbit.count(PATH_DEVICE_CODE), 0);
+            assert_eq!(orbit.count(PATH_DEVICE_TOKEN), 0);
             if finished {
-                assert_eq!(revoked.len(), 2, "both refresh tokens");
-                assert!(revoked[0].contains("refresh-0"));
-                assert!(revoked[1].contains("refresh-1"));
                 assert!(live.take_sign_out().is_none());
             } else {
-                assert!(revoked.is_empty());
                 assert!(live.take_sign_out().is_some(), "left as it was");
             }
         }
@@ -2337,6 +2236,41 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || serve_forever(&listener, script));
         base
+    }
+
+    #[test]
+    fn a_rejected_check_clears_the_saved_token_and_marks_the_session_signed_out() {
+        let orbit = MockOrbit::start(|_, _| (401, r#"{"error":"invalid_token"}"#.to_string()));
+        let config = config_on(orbit.base(), &[]);
+        let backend = backend(orbit.base());
+        let live = LivePet::new(1.0);
+        let store = TestStore::new();
+        let now = Utc::now();
+        let token =
+            StoredToken::issue("access-1", now + chrono::TimeDelta::seconds(300), now).unwrap();
+        store.store(&token).unwrap();
+        let path = std::env::temp_dir()
+            .join(format!("stardust-test-{}", uuid::Uuid::new_v4()))
+            .join("config.json");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let signal = runtime.block_on(run_check(
+            &backend,
+            &config,
+            &path,
+            &store,
+            &live,
+            &mut stardust_core::route::Router::new(),
+            &CheckKind::Manual,
+            true,
+        ));
+        assert!(!signal.soften);
+        assert!(signal.publish);
+        assert!(store.load(now).unwrap().is_none());
+        assert_eq!(live.observed(), ObservedCheck::SignedOut);
+        assert_eq!(live.signed_in(), Some(false));
     }
 
     #[test]

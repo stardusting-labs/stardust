@@ -121,7 +121,7 @@ impl Features {
     }
 
     /// The device sign-in runs on the check timer, the tray shows the
-    /// connection line, and sign-out revokes a saved refresh token.
+    /// connection line, and sign-out clears the saved token.
     pub fn sign_in_on_timer(&self) -> bool {
         self.auto_sign_in || self.launch_sign_in_window
     }

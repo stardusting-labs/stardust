@@ -33,8 +33,7 @@ const MAX_ADDRESS_LINES: usize = 3;
 /// What the keychain holds at launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionRead {
-    /// A live token, or one that can be refreshed. `until` is when the record
-    /// stops being usable; `None` is no known end.
+    /// A live token. `until` is when it expires.
     Usable {
         until: Option<DateTime<Utc>>,
     },
@@ -47,7 +46,7 @@ pub enum SessionRead {
 pub fn read_session(store: &dyn TokenStore, now: DateTime<Utc>) -> SessionRead {
     match store.load(now) {
         Ok(Some(token)) => SessionRead::Usable {
-            until: token.usable_until(),
+            until: Some(token.expires_at()),
         },
         Err(TokenError::Keychain) => SessionRead::Unreadable,
         Ok(None) | Err(_) => SessionRead::Missing,
@@ -873,7 +872,7 @@ mod tests {
         assert_eq!(read_session(&store, now), SessionRead::Missing);
         let expires = now + TimeDelta::seconds(120);
         store
-            .store(&StoredToken::issue("access", None, expires, now).unwrap())
+            .store(&StoredToken::issue("access", expires, now).unwrap())
             .unwrap();
         assert_eq!(
             read_session(&store, now),
@@ -881,13 +880,10 @@ mod tests {
                 until: Some(expires)
             }
         );
-        store
-            .store(&StoredToken::issue("access", Some("refresh".into()), expires, now).unwrap())
-            .unwrap();
         assert_eq!(
-            read_session(&store, now + TimeDelta::seconds(600)),
-            SessionRead::Usable { until: None },
-            "an expired access token that can be refreshed is still a session"
+            read_session(&store, now + TimeDelta::seconds(121)),
+            SessionRead::Missing,
+            "an expired bearer is not a session"
         );
         assert_eq!(
             read_session(&Broken(TokenError::Keychain), now),

@@ -32,7 +32,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const ACCESS_TOKEN: &str = "e2e-access-token-value";
-const REFRESH_TOKEN: &str = "e2e-refresh-token-value";
 const DEVICE_CODE: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 const USER_CODE: &str = "ABCD-EFGH";
 const ORGANIZATION: &str = "11111111-1111-4111-8111-111111111111";
@@ -71,7 +70,7 @@ fn orbit(alerts: Arc<Mutex<Vec<String>>>) -> TestServer {
                 Reply::json(
                     200,
                     &format!(
-                        r#"{{"token":"{ACCESS_TOKEN}","access_token":"{ACCESS_TOKEN}","token_type":"Bearer","expires_in":300,"expires_at_epoch_ms":{expires},"refresh_token":"{REFRESH_TOKEN}"}}"#
+                        r#"{{"token":"{ACCESS_TOKEN}","access_token":"{ACCESS_TOKEN}","token_type":"Bearer","expires_in":300,"expires_at_epoch_ms":{expires}}}"#
                     ),
                 )
             }
@@ -165,9 +164,7 @@ impl Computer {
     }
 
     fn alerts(&self) -> Vec<AlertItem> {
-        let Access::Ready { token, .. } =
-            current_access(&self.tokens, Some(&self.client), Utc::now(), false)
-        else {
+        let Access::Ready { token, .. } = current_access(&self.tokens, Utc::now(), false) else {
             panic!("not signed in");
         };
         let schedule = self.config.lock().unwrap().schedule().clone();
@@ -345,7 +342,6 @@ fn sign_in_alerts_router_and_sinks_work_together_without_leaking_anything() {
     // Nothing but what consent stated went out.
     let secrets = [
         ACCESS_TOKEN,
-        REFRESH_TOKEN,
         DEVICE_CODE,
         USER_CODE,
         ORGANIZATION,

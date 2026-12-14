@@ -8,10 +8,9 @@
 
 use crate::api::{
     bumped_interval, AlertsPage, DesktopApi, DesktopStatus, DeviceCodeResponse, DevicePoll,
-    DeviceTokenRequest, DeviceTokenResponse, OrbitError, RefreshTokenRequest, RevokeRequest,
-    DEVICE_CODE_TTL_SECONDS, DEVICE_GRANT_TYPE, PATH_DESKTOP_ALERTS, PATH_DESKTOP_STATUS,
-    PATH_DEVICE_CODE, PATH_DEVICE_REVOKE, PATH_DEVICE_TOKEN, PATH_TOKEN_REFRESH,
-    REFRESH_GRANT_TYPE,
+    DeviceTokenRequest, DeviceTokenResponse, OrbitError, DEVICE_CODE_TTL_SECONDS,
+    DEVICE_GRANT_TYPE, PATH_DESKTOP_ALERTS, PATH_DESKTOP_STATUS, PATH_DEVICE_CODE,
+    PATH_DEVICE_TOKEN,
 };
 use serde::Deserialize;
 use std::io::Read;
@@ -19,15 +18,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const BODY_LIMIT: u64 = 65_536;
-
-/// Result of [`HttpOrbitClient::revoke_refresh_token`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Revoke {
-    Revoked,
-    /// The route is off or the server does not revoke refresh tokens.
-    Unsupported,
-    Unreachable,
-}
 
 pub struct HttpOrbitClient {
     base: String,
@@ -94,60 +84,6 @@ impl HttpOrbitClient {
             }),
             Some(err) => Err(classify_code(status, err.code)),
             None => Err(classify_status(status)),
-        }
-    }
-
-    /// Trade a refresh token for a new access token.
-    ///
-    /// A rejected refresh token (`invalid_grant`, or a 401) is
-    /// [`OrbitError::Unauthorized`], and the caller signs the user out.
-    pub fn refresh_access_token(
-        &self,
-        refresh_token: &str,
-    ) -> Result<DeviceTokenResponse, OrbitError> {
-        if !token_chars(refresh_token) {
-            return Err(OrbitError::Unauthorized);
-        }
-        let request = RefreshTokenRequest {
-            grant_type: REFRESH_GRANT_TYPE.to_string(),
-            refresh_token: refresh_token.to_string(),
-        };
-        let body = serde_json::to_vec(&request).map_err(|_| OrbitError::Refused)?;
-        let (status, bytes) = self.exchange("POST", PATH_TOKEN_REFRESH, None, Some(&body))?;
-        if status == 200 {
-            let token: DeviceTokenResponse =
-                serde_json::from_slice(&bytes).map_err(|_| OrbitError::Response)?;
-            if !accepted_token(&token) {
-                return Err(OrbitError::Response);
-            }
-            return Ok(token);
-        }
-        match oauth_error(&bytes) {
-            Some(err) => Err(classify_code(status, err.code)),
-            None => Err(classify_status(status)),
-        }
-    }
-
-    /// Ask ORBIT to forget a refresh token, RFC 7009 style.
-    ///
-    /// The route is optional. A 404, a 400 such as `unsupported_token_type`,
-    /// or no connection is [`Revoke::Unsupported`] or [`Revoke::Unreachable`].
-    /// The caller deletes its own copy in every case.
-    pub fn revoke_refresh_token(&self, refresh_token: &str) -> Revoke {
-        if !token_chars(refresh_token) {
-            return Revoke::Unsupported;
-        }
-        let request = RevokeRequest {
-            token: refresh_token.to_string(),
-            token_type_hint: REFRESH_GRANT_TYPE.to_string(),
-        };
-        let Ok(body) = serde_json::to_vec(&request) else {
-            return Revoke::Unsupported;
-        };
-        match self.exchange("POST", PATH_DEVICE_REVOKE, None, Some(&body)) {
-            Ok((200, _)) => Revoke::Revoked,
-            Ok((408 | 429 | 500..=599, _)) | Err(_) => Revoke::Unreachable,
-            Ok(_) => Revoke::Unsupported,
         }
     }
 
@@ -317,8 +253,6 @@ fn accepted_token(token: &DeviceTokenResponse) -> bool {
         && token.token_type == "Bearer"
         && token.expires_in > 0
         && token.expires_at_epoch_ms > 0
-        && token.refresh_token.as_deref().is_none_or(token_chars)
-        && token.refresh_expires_in != Some(0)
 }
 
 fn accepted_status(status: &DesktopStatus) -> bool {
@@ -423,8 +357,8 @@ mod tests {
     use super::HttpOrbitClient;
     use crate::api::{
         workspace_url, DesktopApi, DevicePoll, ImmediateSeverity, OrbitError, ScheduleOwner,
-        Severity, DEFAULT_SERVER_BASE, PATH_DESKTOP_ALERTS, PATH_DESKTOP_STATUS, PATH_DEVICE_CODE,
-        PATH_DEVICE_TOKEN, WORKSPACE_FINDINGS, WORKSPACE_NEEDS_ATTENTION,
+        Severity, DEFAULT_SERVER_BASE, DEVICE_GRANT_TYPE, PATH_DESKTOP_ALERTS, PATH_DESKTOP_STATUS,
+        PATH_DEVICE_CODE, PATH_DEVICE_TOKEN, WORKSPACE_FINDINGS, WORKSPACE_NEEDS_ATTENTION,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -448,7 +382,7 @@ mod tests {
         polls: u32,
         mode: Mode,
         saw_query: bool,
-        refreshes: u32,
+        token_request_ok: bool,
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -459,7 +393,7 @@ mod tests {
             polls: 0,
             mode: Mode::On,
             saw_query: false,
-            refreshes: 0,
+            token_request_ok: true,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let server = {
@@ -499,6 +433,7 @@ mod tests {
         assert_eq!(approved.expires_in, 300);
         assert_eq!(approved.expires_at_epoch_ms, 1_893_456_000_000);
         assert!(!format!("{approved:?}").contains(EXAMPLE_TOKEN));
+        assert!(state.lock().unwrap().token_request_ok);
 
         let status = client.desktop_status(&approved.access_token).await.unwrap();
         assert_eq!(
@@ -558,44 +493,6 @@ mod tests {
             OrbitError::Unauthorized
         );
 
-        stop.store(true, Ordering::SeqCst);
-        let _ = std::net::TcpStream::connect(address);
-        let _ = server.join();
-    }
-
-    #[test]
-    fn local_server_trades_a_refresh_token_and_refuses_an_unknown_one() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let state = Arc::new(Mutex::new(Fake {
-            polls: 0,
-            mode: Mode::On,
-            saw_query: false,
-            refreshes: 0,
-        }));
-        let stop = Arc::new(AtomicBool::new(false));
-        let server = {
-            let state = Arc::clone(&state);
-            let stop = Arc::clone(&stop);
-            thread::spawn(move || serve(listener, state, stop))
-        };
-        let client =
-            HttpOrbitClient::with_timeout(&format!("http://{address}"), Duration::from_secs(2))
-                .unwrap();
-        let next = client.refresh_access_token("example-refresh").unwrap();
-        assert_eq!(next.access_token, EXAMPLE_TOKEN);
-        assert_eq!(next.refresh_token.as_deref(), Some("example-refresh-next"));
-        assert_eq!(next.refresh_expires_in, Some(86_400));
-        assert!(!format!("{next:?}").contains("example-refresh-next"));
-        assert_eq!(
-            client.refresh_access_token("revoked-refresh").unwrap_err(),
-            OrbitError::Unauthorized
-        );
-        assert_eq!(
-            client.refresh_access_token("has space").unwrap_err(),
-            OrbitError::Unauthorized
-        );
-        assert_eq!(state.lock().unwrap().refreshes, 2);
         stop.store(true, Ordering::SeqCst);
         let _ = std::net::TcpStream::connect(address);
         let _ = server.join();
@@ -716,30 +613,19 @@ mod tests {
                 ),
             );
         }
-        if method == "POST"
-            && path == PATH_DEVICE_TOKEN
-            && request_body.contains(r#""grant_type":"refresh_token""#)
-        {
-            let mut fake = state.lock().unwrap_or_else(|err| err.into_inner());
-            fake.refreshes = fake.refreshes.saturating_add(1);
-            return if request_body.contains(r#""refresh_token":"example-refresh""#) {
-                (
-                    200,
-                    "OK",
-                    format!(
-                        r#"{{"token":"{EXAMPLE_TOKEN}","access_token":"{EXAMPLE_TOKEN}","token_type":"Bearer","expires_in":300,"expires_at_epoch_ms":1893456000000,"refresh_token":"example-refresh-next","refresh_expires_in":86400}}"#
-                    ),
-                )
-            } else {
-                (
-                    400,
-                    "Bad Request",
-                    r#"{"error":"invalid_grant"}"#.to_string(),
-                )
-            };
-        }
         if method == "POST" && path == PATH_DEVICE_TOKEN {
             let mut fake = state.lock().unwrap_or_else(|err| err.into_inner());
+            let fields = serde_json::from_str::<serde_json::Value>(request_body)
+                .ok()
+                .and_then(|body| body.as_object().cloned());
+            let valid = fields.is_some_and(|fields| {
+                fields.len() == 2
+                    && fields.get("grant_type").and_then(|value| value.as_str())
+                        == Some(DEVICE_GRANT_TYPE)
+                    && fields.get("device_code").and_then(|value| value.as_str())
+                        == Some(DEVICE_CODE)
+            });
+            fake.token_request_ok &= valid;
             let polls = fake.polls;
             fake.polls = fake.polls.saturating_add(1);
             return match polls {
