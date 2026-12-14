@@ -27,6 +27,7 @@ pub mod position;
 pub mod route;
 pub mod schedule;
 pub mod session;
+pub mod session_state;
 pub mod settings;
 pub mod signin_window;
 pub mod sink;

@@ -550,15 +550,21 @@ impl PopupApp {
                 self.sign_out_under_flag(event_loop);
             }
             SettingsAction::SignOut => {
-                let finish_on_timer = self.auto_sign_in() && !self.session.demo;
-                // With auto sign-in the check timer finishes the sign-out on
-                // its next tick. The keychain copy goes now either way.
-                if let Err(err) = crate::signin::clear_keychain_token() {
-                    eprintln!("stardust: could not sign out: {err}");
-                }
-                if finish_on_timer {
-                    self.session.live.queue_sign_out();
-                    self.session.wake.notify_one();
+                if !self.session.demo {
+                    // A failed delete keeps the UI signed in: the keychain
+                    // still holds the token.
+                    if let Err(err) = crate::signin::clear_keychain_token() {
+                        eprintln!("stardust: could not sign out: {err}");
+                        self.show_sign_out_failed(event_loop);
+                        self.refresh_tray();
+                        return;
+                    }
+                    if self.auto_sign_in() {
+                        // The check timer deletes again in case a running
+                        // check saved a new record.
+                        self.session.live.queue_sign_out();
+                        self.session.wake.notify_one();
+                    }
                 }
                 self.signed_in = self.session.demo;
                 self.sign_in = SignInStage::Idle;

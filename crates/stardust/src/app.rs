@@ -60,11 +60,12 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), String
             crate::signin::sign_in(&loaded)
         }
         Command::SignOut { config, demo } => {
-            // An unreadable or missing config file signs out as before.
-            let loaded = load_config(&config_path(config)).ok().flatten();
-            if demo_sign_out_refused(demo, loaded.as_ref()) {
+            // Demo never touches the real keychain, whatever the flags say.
+            if demo_sign_out_refused(demo) {
                 return Err("demo mode does not sign out".to_string());
             }
+            // An unreadable or missing config file signs out as before.
+            let loaded = load_config(&config_path(config)).ok().flatten();
             crate::signin::sign_out(loaded.as_ref())
         }
         Command::Feature { config, action } => {
@@ -185,10 +186,9 @@ fn feature_lines(config: &Config, action: FeatureAction) -> Vec<String> {
     lines
 }
 
-/// `--demo` makes no use of a sign-in, so under the launch sign-in window flag
-/// it must not delete a real one. With the flag off the command stays as it was.
-fn demo_sign_out_refused(demo: bool, config: Option<&Config>) -> bool {
-    demo && config.is_some_and(|config| config.features().launch_sign_in_window)
+/// `--demo` makes no use of a sign-in, so it must never delete a real one.
+fn demo_sign_out_refused(demo: bool) -> bool {
+    demo
 }
 
 fn config_path(config: Option<PathBuf>) -> PathBuf {
@@ -763,7 +763,9 @@ fn run_requests<S: TokenStore + SecretStore>(
     flow: &mut Option<DeviceFlow>,
 ) {
     if live.take_sign_out().is_some() {
-        finish_sign_out(tokens);
+        if !live.demo() {
+            finish_sign_out(tokens);
+        }
         // A check that was running at sign-out may have marked this
         // computer signed in again.
         live.set_signed_in(false);
@@ -809,7 +811,7 @@ fn finish_sign_out_on_quit(
         .unwrap_or_else(|err| err.into_inner())
         .features()
         .launch_sign_in_window;
-    if !window_flag {
+    if !window_flag || live.demo() {
         return;
     }
     if live.take_sign_out().is_some() {
@@ -2187,6 +2189,41 @@ mod tests {
     }
 
     #[test]
+    fn a_demo_sign_out_ticket_never_clears_the_real_token() {
+        let orbit = server(|| (400, PENDING.to_string()));
+        let config = config_on(orbit.base(), &[Feature::LaunchSignInWindow]);
+        let backend = backend(orbit.base());
+        let (live, inbox, store) = (LivePet::new(1.0), Inbox::new(), TestStore::new());
+        let now = Utc::now();
+        live.set_demo(true);
+        live.queue_sign_out();
+        store
+            .store(
+                &StoredToken::issue("access-1", now + chrono::TimeDelta::seconds(100), now)
+                    .unwrap(),
+            )
+            .unwrap();
+        let mut flow = None;
+        run_requests(
+            &backend,
+            &config,
+            Path::new("/tmp/stardust-run-requests.json"),
+            &store,
+            &live,
+            &inbox,
+            &mut flow,
+        );
+        assert!(store.load(now).unwrap().is_some(), "the real token stays");
+        assert!(live.take_sign_out().is_none(), "the ticket was handled");
+        assert_eq!(
+            live.signed_in(),
+            Some(false),
+            "only the demo session changes"
+        );
+        assert_eq!(live.observed(), ObservedCheck::SignedOut);
+    }
+
+    #[test]
     fn sign_out_then_quit_still_deletes_under_the_flag_only() {
         for (features, finished) in [
             (&[Feature::LaunchSignInWindow][..], true),
@@ -2218,15 +2255,29 @@ mod tests {
     }
 
     #[test]
-    fn demo_sign_out_is_refused_only_under_the_flag() {
-        let off = config_on("http://127.0.0.1:1", &[]);
-        let on = config_on("http://127.0.0.1:1", &[Feature::LaunchSignInWindow]);
-        let off = off.lock().unwrap();
-        let on = on.lock().unwrap();
-        assert!(demo_sign_out_refused(true, Some(&on)));
-        assert!(!demo_sign_out_refused(false, Some(&on)));
-        assert!(!demo_sign_out_refused(true, Some(&off)));
-        assert!(!demo_sign_out_refused(true, None));
+    fn demo_sign_out_is_refused_for_every_feature_combination() {
+        assert!(demo_sign_out_refused(true));
+        assert!(!demo_sign_out_refused(false));
+    }
+
+    #[test]
+    fn demo_quit_never_deletes_a_real_token() {
+        let orbit = server(|| (400, PENDING.to_string()));
+        let config = config_on(orbit.base(), &[Feature::LaunchSignInWindow]);
+        let backend = backend(orbit.base());
+        let (live, store) = (LivePet::new(1.0), TestStore::new());
+        let now = Utc::now();
+        live.set_demo(true);
+        live.queue_sign_out();
+        store
+            .store(
+                &StoredToken::issue("access-1", now + chrono::TimeDelta::seconds(100), now)
+                    .unwrap(),
+            )
+            .unwrap();
+        finish_sign_out_on_quit(&backend, &config, &store, &live);
+        assert!(store.load(now).unwrap().is_some(), "the real token stays");
+        assert!(live.take_sign_out().is_some(), "the ticket is left alone");
     }
 
     /// `scripts/mock_orbit.rs` on a free loopback port, for the life of the
