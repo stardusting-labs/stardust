@@ -40,7 +40,9 @@ pub fn tray_text(config: &Config, live: &LivePet, language: Language) -> MenuTex
         text.account = tray_account(live.demo(), known);
         known
     } else {
-        live.signed_in()
+        live.session()
+            .map(|session| session.is_signed_in())
+            .or_else(|| live.signed_in())
     };
     let signed_in = match known {
         Some(known) => known,

@@ -11,6 +11,7 @@
 use crate::api::OrbitError;
 use crate::connect::IssuedCode;
 use crate::i18n::{tr, Language, Msg};
+use crate::session_state::{Session, SessionEvent};
 use crate::settings::Key;
 use crate::token::{TokenError, TokenStore};
 use chrono::{DateTime, Utc};
@@ -50,6 +51,23 @@ pub fn read_session(store: &dyn TokenStore, now: DateTime<Utc>) -> SessionRead {
         },
         Err(TokenError::Keychain) => SessionRead::Unreadable,
         Ok(None) | Err(_) => SessionRead::Missing,
+    }
+}
+
+pub fn session_from_read(read: SessionRead, now: DateTime<Utc>) -> Session {
+    match read {
+        SessionRead::Usable { until: Some(until) } => {
+            Session::signed_out()
+                .apply(SessionEvent::ExistingToken { expires_at: until }, now)
+                .session
+        }
+        SessionRead::Usable { until: None } => Session::signed_in(DateTime::<Utc>::MAX_UTC),
+        SessionRead::Missing => Session::signed_out(),
+        SessionRead::Unreadable => {
+            Session::signed_out()
+                .apply(SessionEvent::KeychainUnavailable, now)
+                .session
+        }
     }
 }
 

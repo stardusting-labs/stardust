@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use stardust_core::connect::FlowPhase;
 use stardust_core::delivery::{DeliveryBoard, Outcome};
 use stardust_core::pet::ObservedCheck;
+use stardust_core::session_state::{Session, SessionEffect, SessionEvent, Transition};
 use std::sync::{Arc, Mutex};
 
 /// "Send test" requests waiting at once. More clicks are dropped.
@@ -20,6 +21,7 @@ struct Inner {
     observed: ObservedCheck,
     scale_factor: f64,
     phase: FlowPhase,
+    session: Option<Session>,
     signed_in: Option<bool>,
     connect_requested: bool,
     tests: Vec<String>,
@@ -30,6 +32,7 @@ struct Inner {
     attempt: u64,
     session_until: Option<DateTime<Utc>>,
     sign_in_window_open: bool,
+    clear_token_requested: bool,
     demo: bool,
 }
 
@@ -54,6 +57,7 @@ impl LivePet {
                 observed: ObservedCheck::Waiting,
                 scale_factor: finite_scale(scale_factor),
                 phase: FlowPhase::Idle,
+                session: None,
                 signed_in: None,
                 connect_requested: false,
                 tests: Vec::new(),
@@ -63,6 +67,7 @@ impl LivePet {
                 attempt: 0,
                 session_until: None,
                 sign_in_window_open: false,
+                clear_token_requested: false,
                 demo: false,
             })),
         }
@@ -95,6 +100,47 @@ impl LivePet {
         self.lock().phase = phase;
     }
 
+    /// The shared session, once an entry point has established it.
+    pub fn session(&self) -> Option<Session> {
+        self.lock().session.clone()
+    }
+
+    pub fn set_session(&self, session: Session) {
+        let mut inner = self.lock();
+        inner.session = Some(session);
+        sync_session_locked(&mut inner);
+    }
+
+    /// Feed every entry point through the same transition function.
+    pub fn apply_session(&self, event: SessionEvent, now: DateTime<Utc>) -> Transition {
+        let mut inner = self.lock();
+        let current = inner.session.take().unwrap_or_else(Session::signed_out);
+        let transition = current.apply(event, now);
+        inner.session = Some(transition.session.clone());
+        if transition.effects.contains(&SessionEffect::ClearSavedToken) {
+            inner.clear_token_requested = true;
+        }
+        sync_session_locked(&mut inner);
+        transition
+    }
+
+    /// Read the session at `now`, letting the machine notice expiry.
+    pub fn session_at(&self, now: DateTime<Utc>) -> Option<Session> {
+        let mut inner = self.lock();
+        let current = inner.session.clone()?;
+        let transition = current.apply(SessionEvent::Tick, now);
+        if transition.effects.contains(&SessionEffect::ClearSavedToken) {
+            inner.clear_token_requested = true;
+        }
+        inner.session = Some(transition.session);
+        sync_session_locked(&mut inner);
+        inner.session.clone()
+    }
+
+    pub fn take_clear_token_request(&self) -> bool {
+        std::mem::take(&mut self.lock().clear_token_requested)
+    }
+
     /// A token is saved, as far as the last sign-in, sign-out, or check
     /// knows. `None` until one of them, or the window at start, tells:
     /// without a window nothing reads the keychain just to fill this in.
@@ -103,7 +149,15 @@ impl LivePet {
     }
 
     pub fn set_signed_in(&self, signed_in: bool) {
-        self.lock().signed_in = Some(signed_in);
+        let mut inner = self.lock();
+        inner.signed_in = Some(signed_in);
+        if signed_in {
+            let expires_at = inner.session_until.unwrap_or(DateTime::<Utc>::MAX_UTC);
+            inner.session = Some(Session::signed_in(expires_at));
+        } else {
+            inner.session_until = None;
+            inner.session = Some(Session::signed_out());
+        }
     }
 
     /// Ask the check timer to start the device sign-in.
@@ -135,6 +189,10 @@ impl LivePet {
         inner.attempt
     }
 
+    pub fn current_attempt(&self) -> u64 {
+        self.lock().attempt
+    }
+
     /// The waiting cancel and connect requests, taken together.
     pub fn take_flow_requests(&self) -> FlowRequests {
         let mut inner = self.lock();
@@ -147,16 +205,31 @@ impl LivePet {
     /// tray compares this with the clock, because a token with no refresh
     /// token lapses long before the next check would notice.
     pub fn note_session(&self, until: Option<DateTime<Utc>>) {
-        self.lock().session_until = until;
+        let mut inner = self.lock();
+        inner.session_until = until;
+        if let Some(session) = &inner.session {
+            if session.is_signed_in() {
+                let expires_at = until.unwrap_or(DateTime::<Utc>::MAX_UTC);
+                inner.session = Some(Session::signed_in(expires_at));
+            }
+        }
     }
 
     /// [`LivePet::signed_in`], also counting a record that has since lapsed
-    /// as signed out.
+    /// as signed out. The machine's `Tick` makes that decision.
     pub fn signed_in_at(&self, now: DateTime<Utc>) -> Option<bool> {
-        let inner = self.lock();
-        inner
-            .signed_in
-            .map(|known| known && inner.session_until.is_none_or(|until| until > now))
+        let mut inner = self.lock();
+        let known = inner.signed_in?;
+        let Some(current) = inner.session.clone() else {
+            return Some(known && inner.session_until.is_none_or(|until| until > now));
+        };
+        let transition = current.apply(SessionEvent::Tick, now);
+        if transition.effects.contains(&SessionEffect::ClearSavedToken) {
+            inner.clear_token_requested = true;
+        }
+        inner.session = Some(transition.session);
+        sync_session_locked(&mut inner);
+        Some(inner.session.as_ref().is_some_and(Session::is_signed_in))
     }
 
     pub fn set_sign_in_window_open(&self, open: bool) {
@@ -166,7 +239,9 @@ impl LivePet {
     /// The sign-in window is open or a device sign-in is running.
     pub fn sign_in_active(&self) -> bool {
         let inner = self.lock();
-        inner.sign_in_window_open || inner.phase != FlowPhase::Idle
+        inner.sign_in_window_open
+            || inner.phase != FlowPhase::Idle
+            || inner.session.as_ref().is_some_and(Session::is_active)
     }
 
     pub fn set_demo(&self, demo: bool) {
@@ -217,6 +292,32 @@ impl LivePet {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
+fn sync_session_locked(inner: &mut Inner) {
+    let Some(session) = &inner.session else {
+        return;
+    };
+    match session.state() {
+        stardust_core::session_state::SessionState::SignedIn => {
+            inner.signed_in = Some(true);
+            inner.session_until = session.expires_at();
+        }
+        stardust_core::session_state::SessionState::SignedOut => {
+            inner.signed_in = Some(false);
+            inner.session_until = None;
+        }
+        stardust_core::session_state::SessionState::Expired => {
+            inner.signed_in = Some(false);
+            inner.session_until = session.expires_at();
+        }
+        stardust_core::session_state::SessionState::Unavailable
+        | stardust_core::session_state::SessionState::Failed => {
+            inner.signed_in = Some(false);
+        }
+        stardust_core::session_state::SessionState::RequestingCode
+        | stardust_core::session_state::SessionState::WaitingForApproval => {}
     }
 }
 
@@ -324,9 +425,67 @@ mod tests {
             live.signed_in_at(now + chrono::TimeDelta::seconds(60)),
             Some(false)
         );
-        assert_eq!(live.signed_in(), Some(true), "the old answer is unchanged");
+        assert_eq!(
+            live.signed_in(),
+            Some(false),
+            "the shared answer is signed out"
+        );
         live.set_signed_in(false);
         assert_eq!(live.signed_in_at(now), Some(false));
+    }
+
+    #[test]
+    fn every_surface_reads_the_same_session_transition() {
+        use stardust_core::session_state::{Session, SessionEvent, SessionState};
+
+        let now = chrono::Utc::now();
+        let live = LivePet::new(1.0);
+        live.set_session(Session::signed_out());
+        assert_eq!(live.signed_in_at(now), Some(false));
+
+        let started = live.apply_session(SessionEvent::StartSignIn, now);
+        assert_eq!(started.session.state(), SessionState::RequestingCode);
+        assert_eq!(
+            started.effects,
+            [stardust_core::session_state::SessionEffect::RequestCode]
+        );
+        assert_eq!(
+            live.apply_session(SessionEvent::CodeIssued, now)
+                .session
+                .state(),
+            SessionState::WaitingForApproval
+        );
+
+        let expires = now + chrono::TimeDelta::seconds(60);
+        let approved = live.apply_session(
+            SessionEvent::Approved {
+                expires_at: expires,
+            },
+            now,
+        );
+        assert_eq!(approved.session, Session::signed_in(expires));
+        assert_eq!(live.signed_in(), Some(true));
+        assert_eq!(live.signed_in_at(now), Some(true));
+        assert_eq!(
+            live.signed_in_at(expires),
+            Some(false),
+            "the tray and settings see the same expiry"
+        );
+        assert!(live.take_clear_token_request());
+        assert!(!live.take_clear_token_request());
+    }
+
+    #[test]
+    fn sign_out_wins_in_the_shared_session() {
+        use stardust_core::session_state::{Session, SessionEvent, SessionState};
+
+        let now = chrono::Utc::now();
+        let live = LivePet::new(1.0);
+        live.set_session(Session::signed_in(now + chrono::TimeDelta::seconds(60)));
+        let out = live.apply_session(SessionEvent::SignOut, now);
+        assert_eq!(out.session.state(), SessionState::SignedOut);
+        assert_eq!(live.signed_in(), Some(false));
+        assert!(live.take_clear_token_request());
     }
 
     #[test]

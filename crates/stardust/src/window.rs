@@ -28,6 +28,9 @@ use stardust_core::pet::{
 };
 use stardust_core::policy::{Presentation, Summary};
 use stardust_core::position::{layout_bubble, LayoutRequest, ScreenPoint, ScreenRect, WindowSize};
+use stardust_core::session_state::{
+    Session as SessionModel, SessionDetail, SessionEvent, SessionState,
+};
 use stardust_core::settings::{
     panel_view, Key, Line, LineKind, SettingsAction, SettingsModel, SettingsView, SignInStage,
     PANEL_LINES,
@@ -81,6 +84,29 @@ pub enum RunError {
     Unavailable(String),
     /// The loop ran and then a window or the tray failed.
     Failed(String),
+}
+
+fn sign_in_stage_for(session: Option<&SessionModel>, phase: &FlowPhase) -> SignInStage {
+    let Some(session) = session else {
+        return SignInStage::Idle;
+    };
+    let user_code = match phase {
+        FlowPhase::Waiting { user_code } | FlowPhase::Offline { user_code } => user_code.clone(),
+        FlowPhase::Idle => String::new(),
+    };
+    match session.state() {
+        SessionState::RequestingCode => SignInStage::Requesting,
+        SessionState::WaitingForApproval => SignInStage::Waiting { user_code },
+        SessionState::Unavailable
+            if session.detail() == Some(SessionDetail::Offline) && !user_code.is_empty() =>
+        {
+            SignInStage::Waiting { user_code }
+        }
+        SessionState::Unavailable => SignInStage::Unavailable,
+        SessionState::Expired => SignInStage::Expired,
+        SessionState::Failed => SignInStage::Failed,
+        SessionState::SignedOut | SessionState::SignedIn => SignInStage::Idle,
+    }
 }
 
 struct SettingsWindow {
@@ -171,15 +197,17 @@ pub fn run(session: Session) -> Result<(), RunError> {
         .features()
         .launch_sign_in_window;
     let launch_session = (launch_window && !session.demo).then(crate::signin::session);
-    let signed_in = session.demo
-        || match launch_session {
-            Some(read) => matches!(read, SessionRead::Usable { .. }),
-            None => crate::signin::signed_in(),
-        };
-    session.live.set_signed_in(signed_in);
-    if let Some(SessionRead::Usable { until }) = launch_session {
-        session.live.note_session(until);
+    let read = if session.demo {
+        None
+    } else {
+        Some(launch_session.unwrap_or_else(crate::signin::session))
+    };
+    if let Some(read) = read {
+        crate::signin::adopt_session(&session.live, read, Utc::now());
+    } else {
+        session.live.set_signed_in(true);
     }
+    let signed_in = session.demo || session.live.signed_in().unwrap_or(false);
     let mut app = PopupApp {
         session,
         context,
@@ -280,6 +308,22 @@ impl PopupApp {
             .effective_language()
     }
 
+    fn sync_session_fields(&mut self) {
+        let session = if self.launch_window_on() {
+            self.session.live.session_at(Utc::now())
+        } else {
+            self.session.live.session()
+        };
+        if let Some(session) = &session {
+            self.signed_in = session.is_signed_in();
+            self.sign_in = sign_in_stage_for(Some(session), &self.session.live.phase());
+        }
+        if self.session.demo {
+            self.signed_in = true;
+            self.sign_in = SignInStage::Idle;
+        }
+    }
+
     fn install_tray(&mut self) {
         if self.session.tray.borrow().is_some() {
             return;
@@ -317,18 +361,20 @@ impl PopupApp {
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let host = server_host(&config);
-        // The saved record can lapse between checks. Only this flag looks.
-        let signed_in = if config.features().launch_sign_in_window {
-            self.session
-                .live
-                .signed_in_at(Utc::now())
-                .unwrap_or(self.signed_in)
+        let now = Utc::now();
+        let session = if config.features().launch_sign_in_window {
+            self.session.live.session_at(now)
         } else {
-            self.signed_in
+            self.session.live.session()
         };
+        let signed_in = session
+            .as_ref()
+            .map(SessionModel::is_signed_in)
+            .unwrap_or(self.signed_in);
+        let sign_in = sign_in_stage_for(session.as_ref(), &self.session.live.phase());
         SettingsView {
             signed_in,
-            sign_in: self.sign_in.clone(),
+            sign_in,
             interval_minutes: config.schedule().interval_minutes(),
             start_at_login: self.start_at_login,
             start_at_login_available: crate::autostart::available(),
@@ -550,22 +596,27 @@ impl PopupApp {
                 self.sign_out_under_flag(event_loop);
             }
             SettingsAction::SignOut => {
-                let finish_on_timer = self.auto_sign_in() && !self.session.demo;
-                // With auto sign-in the check timer finishes the sign-out on
-                // its next tick. The keychain copy goes now either way.
-                if let Err(err) = crate::signin::clear_keychain_token() {
-                    eprintln!("stardust: could not sign out: {err}");
-                }
-                if finish_on_timer {
-                    self.session.live.queue_sign_out();
-                    self.session.wake.notify_one();
-                }
-                self.signed_in = self.session.demo;
-                self.sign_in = SignInStage::Idle;
-                self.session.live.set_signed_in(self.session.demo);
                 if !self.session.demo {
+                    // A failed delete keeps the UI signed in: the keychain
+                    // still holds the token.
+                    if let Err(err) = crate::signin::clear_keychain_token() {
+                        eprintln!("stardust: could not sign out: {err}");
+                        self.show_sign_out_failed(event_loop);
+                        self.refresh_tray();
+                        return;
+                    }
+                    self.session
+                        .live
+                        .apply_session(SessionEvent::SignOut, Utc::now());
+                    if self.auto_sign_in() {
+                        // The check timer deletes again in case a running
+                        // check saved a new record.
+                        self.session.live.queue_sign_out();
+                        self.session.wake.notify_one();
+                    }
                     self.session.live.set_observed(ObservedCheck::SignedOut);
                 }
+                self.sync_session_fields();
                 self.refresh_tray();
             }
             SettingsAction::SetInterval(minutes) => {
@@ -654,8 +705,11 @@ impl PopupApp {
 
     /// The keychain holds a usable record the app did not know about.
     fn found_session(&mut self, until: Option<chrono::DateTime<Utc>>) {
-        self.session.live.note_session(until);
-        self.session.live.set_signed_in(true);
+        crate::signin::adopt_session(
+            &self.session.live,
+            SessionRead::Usable { until },
+            Utc::now(),
+        );
         self.session.live.set_observed(ObservedCheck::Waiting);
         self.on_sign_in(SignInUpdate::Done);
     }
@@ -695,11 +749,35 @@ impl PopupApp {
             Ok(surface) => {
                 surface.window().request_redraw();
                 let attempt = if keychain_unreadable {
+                    self.session
+                        .live
+                        .apply_session(SessionEvent::KeychainUnavailable, Utc::now());
                     0
                 } else {
-                    let attempt = self.session.live.request_new_sign_in();
-                    self.session.wake.notify_one();
-                    attempt
+                    let state = self.session.live.session().map(|session| session.state());
+                    let event = if matches!(
+                        state,
+                        Some(
+                            SessionState::RequestingCode
+                                | SessionState::WaitingForApproval
+                                | SessionState::Unavailable
+                        )
+                    ) {
+                        SessionEvent::RequestNewCode
+                    } else {
+                        SessionEvent::StartSignIn
+                    };
+                    let transition = self.session.live.apply_session(event, Utc::now());
+                    if transition
+                        .effects
+                        .contains(&stardust_core::session_state::SessionEffect::RequestCode)
+                    {
+                        let attempt = self.session.live.request_new_sign_in();
+                        self.session.wake.notify_one();
+                        attempt
+                    } else {
+                        self.session.live.current_attempt()
+                    }
                 };
                 self.session.live.set_sign_in_window_open(true);
                 self.sign_in_window = Some(SignInWindow {
@@ -724,6 +802,9 @@ impl PopupApp {
             return;
         }
         self.session.live.set_sign_in_window_open(false);
+        self.session
+            .live
+            .apply_session(SessionEvent::Cancel, Utc::now());
         self.session.live.request_cancel();
         self.session.wake.notify_one();
         if std::mem::take(&mut self.pending_first_run) {
@@ -843,8 +924,20 @@ impl PopupApp {
                 SessionRead::Missing => {}
             }
         }
-        let attempt = self.session.live.request_new_sign_in();
-        self.session.wake.notify_one();
+        let transition = self
+            .session
+            .live
+            .apply_session(SessionEvent::RequestNewCode, Utc::now());
+        let attempt = if transition
+            .effects
+            .contains(&stardust_core::session_state::SessionEffect::RequestCode)
+        {
+            let attempt = self.session.live.request_new_sign_in();
+            self.session.wake.notify_one();
+            attempt
+        } else {
+            self.session.live.current_attempt()
+        };
         if let Some(window) = self.sign_in_window.as_mut() {
             window.attempt = attempt;
             window.model.start_over(Instant::now());
@@ -862,11 +955,12 @@ impl PopupApp {
     /// A phase change from the check timer: the last poll did or did not
     /// reach ORBIT.
     fn sync_sign_in_phase(&mut self) {
-        let (user_code, reachable) = match self.session.live.phase() {
-            FlowPhase::Waiting { user_code } => (user_code, true),
-            FlowPhase::Offline { user_code } => (user_code, false),
+        let (user_code, reachable, event) = match self.session.live.phase() {
+            FlowPhase::Waiting { user_code } => (user_code, true, SessionEvent::PollPending),
+            FlowPhase::Offline { user_code } => (user_code, false, SessionEvent::PollOffline),
             FlowPhase::Idle => return,
         };
+        self.session.live.apply_session(event, Utc::now());
         let changed = self
             .sign_in_window
             .as_mut()
@@ -879,6 +973,7 @@ impl PopupApp {
     /// The countdown, and closing after a sign-in. Returns when to wake next.
     fn tick_sign_in_window(&mut self, event_loop: &ActiveEventLoop) -> Option<Instant> {
         let now = Instant::now();
+        self.session.live.session_at(Utc::now());
         let window = self.sign_in_window.as_mut()?;
         if window.next_tick.is_some_and(|at| now >= at) {
             match window.model.tick(now) {
@@ -903,8 +998,7 @@ impl PopupApp {
         match crate::signin::begin_sign_out(&KeychainTokenStore::new(), &self.session.live) {
             Ok(()) => {
                 self.session.wake.notify_one();
-                self.signed_in = false;
-                self.sign_in = SignInStage::Idle;
+                self.sync_session_fields();
                 self.close_sign_in_window(event_loop);
             }
             Err(err) => {
@@ -941,19 +1035,37 @@ impl PopupApp {
         }
         if self.auto_sign_in() {
             // The check timer runs the device flow; no sign-in thread.
-            if let FlowPhase::Waiting { user_code } | FlowPhase::Offline { user_code } =
-                self.session.live.phase()
+            if let FlowPhase::Waiting { .. } | FlowPhase::Offline { .. } = self.session.live.phase()
             {
-                self.sign_in = SignInStage::Waiting { user_code };
+                self.sync_session_fields();
                 return;
             }
-            self.sign_in = SignInStage::Idle;
-            self.session.live.request_connect();
-            self.session.wake.notify_one();
+            let transition = self
+                .session
+                .live
+                .apply_session(SessionEvent::StartSignIn, Utc::now());
+            if transition
+                .effects
+                .contains(&stardust_core::session_state::SessionEffect::RequestCode)
+            {
+                self.session.live.request_connect();
+                self.session.wake.notify_one();
+            }
+            self.sync_session_fields();
+            return;
+        }
+        let transition = self
+            .session
+            .live
+            .apply_session(SessionEvent::StartSignIn, Utc::now());
+        if !transition
+            .effects
+            .contains(&stardust_core::session_state::SessionEffect::RequestCode)
+        {
+            self.sync_session_fields();
             return;
         }
         self.sign_in_running = true;
-        self.sign_in = SignInStage::Idle;
         let config = self
             .session
             .config
@@ -961,10 +1073,11 @@ impl PopupApp {
             .unwrap_or_else(|err| err.into_inner())
             .clone();
         let inbox = self.session.inbox.clone();
+        let live = self.session.live.clone();
         let spawned = std::thread::Builder::new()
             .name("stardust-sign-in".to_string())
             .spawn(move || {
-                let result = crate::signin::sign_in_with(&config, &mut |code, _, _| {
+                let result = crate::signin::sign_in_with(&config, &live, &mut |code, _, _| {
                     inbox.push(UiMsg::SignIn(SignInUpdate::Code(code.to_string())));
                 });
                 inbox.push(UiMsg::SignIn(match result {
@@ -976,25 +1089,23 @@ impl PopupApp {
                 }));
             });
         if spawned.is_err() {
+            self.session
+                .live
+                .apply_session(SessionEvent::ServiceUnavailable, Utc::now());
             self.sign_in_running = false;
-            self.sign_in = SignInStage::Failed;
         }
+        self.sync_session_fields();
     }
 
     fn on_sign_in(&mut self, update: SignInUpdate) {
-        let signed_in_now = matches!(update, SignInUpdate::Done);
+        let done = matches!(update, SignInUpdate::Done);
         match update {
-            SignInUpdate::Code(user_code) => self.sign_in = SignInStage::Waiting { user_code },
+            SignInUpdate::Code(_) => {}
             SignInUpdate::Done => {
                 self.sign_in_running = false;
-                self.sign_in = SignInStage::Idle;
-                self.signed_in = true;
-                self.session.manual.store(true, Ordering::SeqCst);
-                self.session.wake.notify_one();
             }
             SignInUpdate::Failed => {
                 self.sign_in_running = false;
-                self.sign_in = SignInStage::Failed;
             }
             SignInUpdate::Issued {
                 attempt,
@@ -1011,11 +1122,21 @@ impl PopupApp {
                 }
             }
         }
-        if signed_in_now {
-            // Not numbered: the token is already saved, so whichever attempt
-            // this was, the app is signed in.
-            if let Some(window) = self.sign_in_window.as_mut() {
-                window.model.on_signed_in(Instant::now());
+        self.sync_session_fields();
+        if done {
+            let signed_in_now = self
+                .session
+                .live
+                .session()
+                .is_some_and(|session| session.is_signed_in());
+            if signed_in_now {
+                // Not numbered: the token is already saved, so whichever
+                // attempt this was, the app is signed in.
+                if let Some(window) = self.sign_in_window.as_mut() {
+                    window.model.on_signed_in(Instant::now());
+                }
+                self.session.manual.store(true, Ordering::SeqCst);
+                self.session.wake.notify_one();
             }
         }
         self.redraw_sign_in_window();
@@ -1846,14 +1967,19 @@ fn draw_sign_in(
 
 #[cfg(test)]
 mod tests {
-    use super::{centered, draw_sign_in, line_at, settings_size, LINE_GAP, SETTINGS_COLUMNS};
+    use super::{
+        centered, draw_sign_in, line_at, settings_size, sign_in_stage_for, LINE_GAP,
+        SETTINGS_COLUMNS,
+    };
     use crate::font::{Painter, CELL_H, PAD};
     use stardust_core::a11y::{
         SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL, SETTINGS_FOCUS_TEXT, SETTINGS_TEXT,
     };
-    use stardust_core::connect::IssuedCode;
+    use stardust_core::connect::{FlowPhase, IssuedCode};
     use stardust_core::i18n::Language;
     use stardust_core::position::{ScreenPoint, ScreenRect};
+    use stardust_core::session_state::{Session, SessionEvent};
+    use stardust_core::settings::SignInStage;
     use stardust_core::signin_window::{
         SignInEnd, SignInLineKind, SignInModel, SignInRow, COLUMNS,
     };
@@ -1875,6 +2001,51 @@ mod tests {
         let lines = model.lines(now, Language::English);
         draw_sign_in(&mut buffer, width, height, &Painter::new(), &lines, scale);
         (buffer, width, height)
+    }
+
+    #[test]
+    fn the_settings_stage_follows_the_shared_session() {
+        let now = chrono::Utc::now();
+        let idle = FlowPhase::Idle;
+        let mut session = Session::signed_out();
+        assert_eq!(sign_in_stage_for(Some(&session), &idle), SignInStage::Idle);
+
+        session = session.apply(SessionEvent::StartSignIn, now).session;
+        assert_eq!(
+            sign_in_stage_for(Some(&session), &idle),
+            SignInStage::Requesting
+        );
+        session = session.apply(SessionEvent::CodeIssued, now).session;
+        let waiting = FlowPhase::Waiting {
+            user_code: "ABCD-EFGH".to_string(),
+        };
+        assert_eq!(
+            sign_in_stage_for(Some(&session), &waiting),
+            SignInStage::Waiting {
+                user_code: "ABCD-EFGH".to_string()
+            }
+        );
+
+        session = session.apply(SessionEvent::PollOffline, now).session;
+        assert_eq!(
+            sign_in_stage_for(Some(&session), &waiting),
+            SignInStage::Waiting {
+                user_code: "ABCD-EFGH".to_string()
+            },
+            "an offline attempt keeps its code visible"
+        );
+
+        let expires = now + chrono::TimeDelta::seconds(60);
+        session = session
+            .apply(
+                SessionEvent::Approved {
+                    expires_at: expires,
+                },
+                now,
+            )
+            .session;
+        assert_eq!(sign_in_stage_for(Some(&session), &idle), SignInStage::Idle);
+        assert!(session.is_signed_in());
     }
 
     #[test]
