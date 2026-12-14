@@ -32,7 +32,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PATH_DEVICE_CODE: &str = "/api/pqc/v1/account/device/code";
 const PATH_DEVICE_TOKEN: &str = "/api/pqc/v1/account/device/token";
-const PATH_DEVICE_REVOKE: &str = "/api/pqc/v1/account/device/revoke";
 const PATH_DESKTOP_STATUS: &str = "/api/pqc/v1/desktop/status";
 const PATH_DESKTOP_ALERTS: &str = "/api/pqc/v1/desktop/alerts";
 
@@ -230,7 +229,7 @@ fn route(request: &Request, script: Script) -> Reply {
             Reply::empty(404)
         }
         ("POST", PATH_DEVICE_CODE) => Reply::json(200, device_code_body()),
-        ("POST", PATH_DEVICE_TOKEN) if contains(&request.body, b"refresh_token") => {
+        ("POST", PATH_DEVICE_TOKEN) if !contains(&request.body, b"\"device_code\":") => {
             Reply::json(400, INVALID_GRANT)
         }
         ("POST", PATH_DEVICE_TOKEN) => match script {
@@ -244,7 +243,6 @@ fn route(request: &Request, script: Script) -> Reply {
         }
         ("GET", PATH_DESKTOP_STATUS) => Reply::json(200, DESKTOP_STATUS),
         ("GET", PATH_DESKTOP_ALERTS) => Reply::json(200, DESKTOP_ALERTS),
-        ("POST", PATH_DEVICE_REVOKE) => Reply::json(200, "{}"),
         _ => Reply::empty(404),
     }
 }

@@ -1,15 +1,14 @@
 //! ORBIT device-code sign-in.
 //!
 //! The user code is printed or shown in the settings window. The device
-//! code, the access token, and any refresh token are not. Tokens are stored
-//! in the OS keychain.
+//! code and the access token are not. Tokens are stored in the OS keychain.
 
 use crate::keychain::KeychainTokenStore;
 use crate::live::LivePet;
 use chrono::Utc;
 use stardust_core::api::{https_origin, resolve_server_base, verification_url, ENV_SERVER_URL};
 use stardust_core::config::Config;
-use stardust_core::http::{HttpOrbitClient, Revoke};
+use stardust_core::http::HttpOrbitClient;
 use stardust_core::session::stored_from_response;
 use stardust_core::signin_window::{read_session, SessionRead};
 use stardust_core::token::TokenStore;
@@ -60,37 +59,12 @@ pub fn sign_in_with(config: &Config, on_code: &mut OnCode<'_>) -> Result<(), Str
     Ok(())
 }
 
-/// `stardust sign-out`. With auto sign-in or the launch sign-in window on, a
-/// saved refresh token is also revoked on ORBIT after the keychain copy is
-/// deleted. A server without the revoke route is fine; the local copy is gone
-/// either way.
-pub fn sign_out(config: Option<&Config>) -> Result<(), String> {
-    let revoke = config.filter(|config| config.features().sign_in_on_timer());
-    let refresh = revoke.and_then(|_| saved_refresh_token());
+/// `stardust sign-out`. Desktop API v1 has no revoke route, so this only
+/// deletes the local keychain record.
+pub fn sign_out(_config: Option<&Config>) -> Result<(), String> {
     clear_keychain_token()?;
     println!("Signed out. The access token was removed from the system keychain.");
-    if let (Some(config), Some(refresh)) = (revoke, refresh) {
-        let revoked = resolve_server_base(
-            config.server_base_url(),
-            std::env::var(ENV_SERVER_URL).ok().as_deref(),
-        )
-        .ok()
-        .and_then(|base| HttpOrbitClient::new(&base).ok())
-        .map(|client| client.revoke_refresh_token(&refresh));
-        if revoked == Some(Revoke::Revoked) {
-            println!("ORBIT revoked the refresh token.");
-        }
-    }
     Ok(())
-}
-
-/// The refresh token in the saved record, if there is one.
-pub fn saved_refresh_token() -> Option<String> {
-    KeychainTokenStore::new()
-        .load(Utc::now())
-        .ok()
-        .flatten()
-        .and_then(|token| token.refresh_token().map(str::to_string))
 }
 
 pub fn clear_keychain_token() -> Result<(), String> {
@@ -115,18 +89,13 @@ pub fn session() -> SessionRead {
 
 /// Sign out with the launch sign-in window on, from the tray or the settings
 /// window: delete the keychain copy, then hand the rest to the check timer,
-/// which revokes the refresh token and drops any sign-in still running.
+/// which drops any sign-in still running.
 ///
 /// A record that could not be deleted is an error, and nothing else changes,
 /// so the app does not claim to be signed out while the keychain holds one.
 pub fn begin_sign_out(tokens: &dyn TokenStore, live: &LivePet) -> Result<(), String> {
-    let refresh = tokens
-        .load(Utc::now())
-        .ok()
-        .flatten()
-        .and_then(|token| token.refresh_token().map(str::to_string));
     tokens.clear().map_err(|err| err.to_string())?;
-    live.queue_sign_out(refresh.as_deref());
+    live.queue_sign_out();
     live.request_cancel();
     live.note_session(None);
     live.set_signed_in(false);
@@ -157,12 +126,12 @@ mod tests {
     }
 
     #[test]
-    fn sign_out_deletes_the_record_and_queues_the_revoke_and_the_cancel() {
+    fn sign_out_deletes_the_record_and_queues_the_cancel() {
         let now = Utc::now();
         let store = MemoryTokenStore::new();
         let expires = now + TimeDelta::seconds(120);
         store
-            .store(&StoredToken::issue("access", Some("refresh-1".into()), expires, now).unwrap())
+            .store(&StoredToken::issue("access", expires, now).unwrap())
             .unwrap();
         let live = LivePet::new(1.0);
         live.set_signed_in(true);
@@ -174,10 +143,7 @@ mod tests {
         let requests = live.take_flow_requests();
         assert!(requests.cancel, "a running sign-in is dropped");
         assert_eq!(requests.connect, None, "and one about to start never does");
-        assert_eq!(
-            live.take_sign_out().unwrap().refresh_token(),
-            Some("refresh-1")
-        );
+        assert!(live.take_sign_out().is_some(), "the timer finishes it");
     }
 
     #[test]

@@ -71,16 +71,6 @@ impl MockOrbit {
             .filter(|(seen, _)| seen == path)
             .count()
     }
-
-    pub fn bodies(&self, path: &str) -> Vec<String> {
-        self.seen
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(seen, _)| seen == path)
-            .map(|(_, body)| body.clone())
-            .collect()
-    }
 }
 
 impl Drop for MockOrbit {
