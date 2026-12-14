@@ -33,9 +33,9 @@ The check-timer engine is the better base. It does no sleeping, keeps network wo
 
 ### Signed-in state and sign-out
 
-- The token record lives in the OS keychain (`crates/stardust/src/keychain.rs:56`). An access token lasts at most 5 minutes (`crates/stardust-core/src/token.rs:19`). A record stays usable while its refresh token can still be used (`token.rs:138`).
-- `current_access` refreshes when it can, and clears the record when ORBIT refuses (`crates/stardust-core/src/session.rs:96`).
-- Sign-out is in the settings window (`window.rs:419`) and the CLI (`signin.rs:64`). It deletes the keychain copy. The refresh token is revoked on ORBIT only with `auto_sign_in` on (`window.rs:420`, `signin.rs:65`).
+- The token record lives in the OS keychain (`crates/stardust/src/keychain.rs:56`). An access token lasts at most 5 minutes (`crates/stardust-core/src/token.rs:19`). There is no refresh token.
+- `current_access` clears the record when it has expired or ORBIT rejects it (`crates/stardust-core/src/session.rs:96`).
+- Sign-out is in the settings window (`window.rs:419`) and the CLI (`signin.rs:64`). It deletes the keychain copy. Desktop API v1 has no server revoke route.
 
 ## 2. Gaps
 
@@ -68,8 +68,8 @@ These exist in `main` today, with every flag off. I am reporting them, not fixin
 
 ### Limits outside this repository
 
-- **Session length.** A comment says the desktop API contract has no refresh grant yet (`crates/stardust-core/src/api.rs:26`). If ORBIT sends no refresh token, a sign-in lasts at most 5 minutes. The check right after sign-in works, the next scheduled one finds no token, and the next launch shows the window again. The window cannot fix this. I did not read the rust-orbit contract in this run, so its current state needs checking.
-- **Revoke route.** `POST /api/pqc/v1/account/device/revoke` is not in that contract either, by the comment at `api.rs:34`. The client already treats a 404 as "not supported".
+- **Session length.** The desktop API v1 contract has no refresh grant. A sign-in lasts at most 5 minutes. The check right after sign-in works, the next scheduled one finds no token, and the next launch shows the window again. The window cannot fix this.
+- **Revoke route.** The contract has no `POST /api/pqc/v1/account/device/revoke`. Sign-out removes only the local copy.
 - **Who is signed in.** `GET /api/pqc/v1/desktop/status` returns an `organization_id` and no name or email (`api.rs:93`). The window can say which host you are signed in to, not which account.
 
 ## 3. Reference notes
@@ -88,7 +88,7 @@ The fetched text of those pages had no copy step, countdown, or phishing warning
 - Section 3.3.1: when using `verification_uri_complete`, still show the user code so the user can compare it.
 - Section 3.5: wait the interval between polls, default 5 seconds. `slow_down` adds 5 seconds for this and all later polls. After a connection timeout the client must poll less often, and doubling is recommended. `access_denied` and `expired_token` end the flow.
 - Section 5.4, remote phishing: an attacker can start a sign-in and persuade someone to approve the code. The instructions should make clear what is being approved.
-- RFC 7009: the client discards its copy whatever the outcome of revocation.
+- RFC 7009 is not used. Desktop API v1 has no revoke route.
 
 ## 4. Target UX
 
@@ -97,7 +97,7 @@ The fetched text of those pages had no copy step, countdown, or phishing warning
 | Situation | Flag on | Flag off |
 | --- | --- | --- |
 | Launch, no usable session | Sign-in window opens, sign-in starts | As today |
-| Launch, usable session (live token, or one that can be refreshed) | No window | As today |
+| Launch, usable session (live token) | No window | As today |
 | Launch, keychain cannot be read | Window opens at "Keychain not available" | As today |
 | Tray "Sign in...", or settings Account row, signed out | Sign-in window | As today |
 | Token lapses while running | No window. Tray and bubble say signed out | As today |
@@ -168,7 +168,7 @@ With the flag on:
 - The tray shows the existing connection line (`ORBIT: Connected`, `Connecting...`, `Signed out`, `Offline`).
 - The tray shows "Sign in..." when signed out and "Sign out" when signed in.
 - The settings Account row opens the sign-in window instead of starting a sign-in inside settings.
-- Sign-out from either place, and from the CLI, revokes the refresh token through the existing path.
+- Sign-out from either place, and from the CLI, removes the local keychain copy. There is no server revoke route.
 - "Sign in..." reads the keychain first, so a sign-in made in a terminal shows as signed in rather than starting another one.
 - A sign-out that cannot delete the keychain record says so and stays signed in.
 - `--demo` shows no Sign out in the tray, and under this flag its settings row does not touch the keychain.
@@ -207,7 +207,7 @@ A few outputs do change with the flag off, because the new flag has to be discov
 | Requests | `crates/stardust/src/live.rs` | `request_cancel` and `take_cancel`, same shape as `request_connect` |
 | Window | `crates/stardust/src/window.rs` | Open, paint, and handle input for a third window kind. Wake once a second only while the window shows a countdown |
 | Tray | `tray.rs`, `crates/stardust-core/src/text.rs` | Status line and the Sign in or Sign out item under the flag |
-| Sign-out | `window.rs`, `signin.rs` | Share one path, and revoke with either flag on |
+| Sign-out | `window.rs`, `signin.rs` | Share one local delete path |
 | Font | `font.rs` | Extra glyph lookup for the new window only. Large code uses the existing `Pen.scale` |
 | Docs | `README.md`, `PRIVACY.md`, `crates/stardust/src/cli.rs` | Flag description. No new network call is added |
 
@@ -222,8 +222,8 @@ Polling after success needs no new code. `SignInUpdate::Done` already asks for a
 - **Stale updates.** Asking for a code can block the check timer for up to 10 seconds (`crates/stardust-core/src/http.rs:39`), so an answer can arrive after a cancel. The window numbers each attempt in `LivePet`. The timer reads the number when it starts a flow and stamps every update with it, and the window ignores older numbers. The exception is `Done`: the token is already saved by then, so the app must show it as signed in.
 - **A busy check timer.** A check makes blocking calls, and each can take 10 seconds (`http.rs:39`), and webhook posts follow inline (`app.rs:512`). So Cancel may take a while to reach the timer, and approval may show late. The window closes at once on Cancel, and it does not depend on the timer for its countdown. Quit can already wait on `scheduler.join()` (`app.rs:375`), and this design does not change that.
 - **Sign-out during a sign-in.** `take_sign_out` (`app.rs:580`) does not touch the flow, so a flow still polling could save a token after the user signed out. Under the flag, sign-out also drops the flow, resets the phase, and closes the window. With the flag on, the settings stage never holds `Waiting`, because the Account row would then do nothing (`settings.rs:310`).
-- **Approved but not saved.** `keychain.rs:104` reads "no keychain service" as "no record", so a Linux machine with no secret service looks signed out at launch, and the failure appears only when saving (`keychain.rs:16`). The window then shows Keychain failed. The token from that sign-in is dropped, so if it carried a refresh token, the timer revokes that first (`app.rs:702`).
-- **Stale signed-in state.** `live.signed_in` changes only on a check, sign-in, or sign-out (`app.rs:933`), but a token with no refresh token lapses after 5 minutes, so the tray could offer "Sign out" for up to an hour. Re-reading the keychain on every tray refresh would be intrusive. Instead `LivePet` keeps the non-secret time the record stops being usable, set when a token is saved or found, and the tray compares it with the clock.
+- **Approved but not saved.** `keychain.rs:104` reads "no keychain service" as "no record", so a Linux machine with no secret service looks signed out at launch, and the failure appears only when saving (`keychain.rs:16`). The window then shows Keychain failed. The token from that sign-in is dropped.
+- **Stale signed-in state.** `live.signed_in` changes only on a check, sign-in, or sign-out (`app.rs:933`), but a token lapses after 5 minutes, so the tray could offer "Sign out" for up to an hour. Re-reading the keychain on every tray refresh would be intrusive. Instead `LivePet` keeps the non-secret time the record stops being usable, set when a token is saved or found, and the tray compares it with the clock.
 - **Keys.** The settings handler does not ignore key repeat (`window.rs:373`). The new window ignores repeats, and ignores keys for the first half second after opening, so a held or stray Enter at login does not open a browser or cancel a new attempt. After a state change, focus goes to the first row, never to Cancel. Everything also works with the mouse, because some desktops refuse to give a new window focus.
 - **First-run settings.** `open_settings` returns early when settings is already open (`window.rs:288`). If the user opens Settings from the tray while the sign-in window is up, the deferred welcome would be lost and `onboarded` would never be set (`window.rs:330`). The app keeps a pending flag, and marks the settings window as first-run when it applies.
 - **Reconnecting and sign-out errors.** Reconnecting needs no new message, since a phase change already pushes `UiMsg::Pet` (`app.rs:719`), so the `Pet` handler also redraws this window. A tray sign-out that fails reports through a bubble, because no window may be open.
@@ -237,7 +237,7 @@ Polling after success needs no new code. `SignInUpdate::Done` already asks for a
 
 ### Security
 
-- The device code, access token, and refresh token never reach the UI, the messages, or the logs. Their `Debug` output is already redacted.
+- The device code and access token never reach the UI, the messages, or the logs. Their `Debug` output is already redacted.
 - `user_code` is checked against a fixed alphabet before it can be drawn (`http.rs:290`).
 - The only page the window opens is `verification_url`, which must be https on the configured host (`api.rs:379`), and only on a click. `stardust sign-in` in a terminal still opens it by itself.
 - The window shows the host and a one-line warning, for the phishing case in section 3.
@@ -273,7 +273,7 @@ Owners: **this lane** is `feat/launch-signin-window-1105`. **sdSignals** is `fea
 
 ### Gaps for each owner
 
-**This lane:** gaps 1 to 15 in section 2, account status and sign-out in the tray, and revoking on sign-out with the new flag on.
+**This lane:** gaps 1 to 15 in section 2, account status and sign-out in the tray, and local sign-out with the new flag on.
 
 **sdSignals, passed on here because this audit found them:**
 
@@ -282,7 +282,7 @@ Owners: **this lane** is `feat/launch-signin-window-1105`. **sdSignals** is `fea
 - `integration url` saves secrets while the integration is off (`crates/stardust/src/integrations_cmd.rs:187`). `PRIVACY.md:10` says they are held "only if you turn an integration on".
 - `enable` does not check that a destination is saved (`crates/stardust-core/src/config.rs:350`).
 - Delivery results reach stderr only (`crates/stardust/src/deliver.rs:24`), so a user cannot see a failed post.
-- `README.md` and `PRIVACY.md` never mention Discord, PagerDuty, routing keys, or the revoke call, so `PRIVACY.md` does not list every network call. The revoke line is shared: this lane adds it if the flag ships.
+- `README.md` and `PRIVACY.md` never mention Discord, PagerDuty, or routing keys, so `PRIVACY.md` does not list every network call.
 
 **Neither lane:** notifications have no off switch, and a failed do-not-disturb probe reads as off (`crates/stardust/src/dnd.rs:18`).
 
@@ -304,7 +304,7 @@ Not covered by automated tests: drawing and tray behaviour on real desktops. The
 
 ## 8. Decisions for the owner
 
-1. **Refresh tokens.** Does ORBIT send them yet? Without them this window appears on nearly every launch and a session lasts 5 minutes. This matters more than any UI detail here. Recommendation: confirm before turning the flag on.
+1. **Session length.** Desktop API v1 has no refresh grant, so a sign-in lasts at most 5 minutes. Sign in again after it expires.
 2. **Start at login.** A launch at login cannot be told apart from a manual launch, so the window appears at login too when signed out. Recommendation: accept this for the preview, because "Not now" is one key away. A later change could pass an argument from the autostart entry.
 3. **Clipboard crate.** Accept a new dependency for Copy, subject to the checks in section 5. Recommendation: yes.
 4. **Sign-out.** Immediate, with no confirmation, matching the settings row. Recommendation: keep.
@@ -321,8 +321,8 @@ Where the build differs from sections 1 to 8, and what those sections left open.
 - **Rows stay put.** The note line is always reserved in the waiting state, so a note appearing does not move a row under the pointer.
 - **Requesting has nothing focused.** Section 4 gives this state only a Cancel row, and section 5 says focus never lands on Cancel. Asking for a code can take ten seconds, so a second Enter must not end the attempt. Enter does nothing here, and Esc and a click still cancel.
 - **Closing always cancels.** There is one way to close the window, and it always asks the timer to drop the flow, so no flow can outlive its window. An approval landing while a new attempt waits also drops that attempt, and a code or ending that arrives after "Signed in" is ignored.
-- **Sign out then Quit.** With this flag on, the timer finishes a waiting sign-out before it exits, so the revoke and the second delete are not lost. With only `auto_sign_in` on, the old order stays, which can lose them. That is a bug in `main` to fix separately.
-- **`--demo sign-out`.** With this flag on it is refused, because it would otherwise delete a real record and now also revoke it on ORBIT. With this flag off it stays as it was, which is the bug in section 2.
+- **Sign out then Quit.** With this flag on, the timer finishes a waiting sign-out before it exits, so the second delete is not lost. With only `auto_sign_in` on, the old order stays, which can lose it. That is a bug in `main` to fix separately.
+- **`--demo sign-out`.** With this flag on it is refused, because it would otherwise delete a real record. With this flag off it stays as it was, which is the bug in section 2.
 - **Flag-off output.** `stardust feature NAME on|off` prints the new line as well as `feature list`, since they share one loop. Section 5 names only `list`.
 - **`arboard` checks.** `cargo deny` passes for bans, licenses, sources, and advisories, the advisories against the local copy of the database, with no fetch. It adds four crates on Linux and two more on Windows, listed in `README.md`, and does not change `x11rb`'s features. With default features off it copies text only. On Linux it reaches the clipboard through X11, so a Wayland session with no X11 bridge shows "Could not copy". The clipboard is created only on a click.
 - **Idle memory.** Measured against a release build of `6bcf9a7`, read from `/proc/PID/status`, using the limit in `scripts/measure-idle-lane.sh` (1024 KiB or 10 %). This machine has no display, so the runs were `--headless` and the tray under `dbus-run-session` with no window, on a loopback server, signed out. That script itself was not run. Each run has one reading rather than a median of five; repeat readings of a running process were identical.
