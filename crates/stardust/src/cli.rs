@@ -245,15 +245,20 @@ pub fn parse(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Command,
                 .to_string(),
         );
     }
-    match args[index].as_str() {
+    let command = args[index].as_str();
+    if demo && command != "sign-out" {
+        return Err(if command == "sign-in" {
+            "demo mode does not sign in".to_string()
+        } else {
+            format!("--demo cannot be used with {command}")
+        });
+    }
+    match command {
         "schedule" => parse_schedule(&args, index + 1, config),
         "character" => parse_character(&args, index + 1, config),
         "integration" => parse_integration(&args, index + 1, config),
         "feature" => parse_feature(&args, index + 1, config),
         "sign-in" => {
-            if demo {
-                return Err("demo mode does not sign in".to_string());
-            }
             if index + 1 != args.len() {
                 return Err("sign-in takes no further arguments".to_string());
             }
@@ -776,6 +781,73 @@ mod tests {
         assert!(parse(["--demo", "sign-in"]).is_err());
         assert!(parse(["--demo", "--check-once"]).is_ok());
         assert!(!usage().to_ascii_lowercase().contains("chat"));
+    }
+
+    #[test]
+    fn integration_commands_refuse_demo_mode() {
+        let commands: &[&[&str]] = &[
+            &["integration", "list"],
+            &["integration", "add", "json", "ops"],
+            &["integration", "remove", "ops"],
+            &["integration", "enable", "ops"],
+            &["integration", "disable", "ops"],
+            &["integration", "url", "ops", "https://example.com/hook"],
+            &["integration", "token", "ops", "token"],
+            &["integration", "oauth", "slack", "--client-id", "123.456"],
+            &["integration", "connect", "ops"],
+            &["integration", "key", "pd", "routing-key"],
+            &["integration", "route", "ops", "--min-severity", "high"],
+            &["integration", "test", "ops"],
+        ];
+        for command in commands {
+            assert!(parse(command.iter().copied()).is_ok(), "{command:?}");
+
+            let mut demo_first = vec!["--demo"];
+            demo_first.extend(command.iter().copied());
+            let error = parse(demo_first)
+                .err()
+                .expect("--demo integration command parsed");
+            assert!(error.contains("--demo"), "{command:?}: {error}");
+            assert!(error.contains("integration"), "{command:?}: {error}");
+
+            let mut demo_last = command.to_vec();
+            demo_last.push("--demo");
+            assert!(
+                parse(demo_last).is_err(),
+                "{command:?} accepted a trailing --demo"
+            );
+        }
+    }
+
+    #[test]
+    fn other_commands_that_ignore_demo_refuse_it() {
+        let commands: &[&[&str]] = &[
+            &["schedule", "show"],
+            &["schedule", "set", "--interval", "45m"],
+            &["character", "show"],
+            &["character", "hide"],
+            &["character", "position", "10", "20"],
+            &["feature", "list"],
+            &["feature", "routing", "on"],
+            &["autostart", "on"],
+            &["autostart", "off"],
+            &["autostart", "status"],
+        ];
+        for command in commands {
+            assert!(parse(command.iter().copied()).is_ok(), "{command:?}");
+
+            let mut demo_first = vec!["--demo"];
+            demo_first.extend(command.iter().copied());
+            let error = parse(demo_first).err().expect("--demo command parsed");
+            assert!(error.contains("--demo"), "{command:?}: {error}");
+
+            let mut demo_last = command.to_vec();
+            demo_last.push("--demo");
+            assert!(
+                parse(demo_last).is_err(),
+                "{command:?} accepted a trailing --demo"
+            );
+        }
     }
 
     #[test]
