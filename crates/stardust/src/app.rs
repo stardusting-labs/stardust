@@ -1,4 +1,5 @@
 use crate::actions::{apply_menu, MenuEffect};
+use crate::browser;
 use crate::cli::{self, AutostartAction, CharacterAction, Command, FeatureAction};
 use crate::deliver;
 use crate::inbox::{Inbox, SignInUpdate, UiMsg};
@@ -886,6 +887,9 @@ fn start_flow(
     flow: &mut Option<DeviceFlow>,
     attempt: u64,
 ) {
+    if live.demo() {
+        return;
+    }
     let started_session = live.apply_session(SessionEvent::StartSignIn, Utc::now());
     if !started_session
         .effects
@@ -932,9 +936,7 @@ fn start_flow(
             // https on the configured host only. Detached, so a browser that
             // stays in the foreground does not hold up the check timer.
             if let Some(url) = started.verification_url() {
-                if let Err(err) = open::that_detached(url) {
-                    eprintln!("stardust: could not open the browser: {err}");
-                }
+                let _ = browser::open_detached(url, live.demo());
             }
             *flow = Some(started);
         }
@@ -2112,6 +2114,28 @@ mod tests {
             })
             .collect();
         assert_eq!(stamps, [old, new]);
+    }
+
+    #[test]
+    fn a_demo_sign_in_never_starts_a_device_flow() {
+        let orbit = server(|| (200, token_body()));
+        let config = config_on(orbit.base(), &[]);
+        let live_backend = backend(orbit.base());
+        let (live, inbox) = (LivePet::new(1.0), Inbox::new());
+        live.set_demo(true);
+        let mut flow: Option<DeviceFlow> = None;
+
+        start_flow(
+            client_of(&live_backend),
+            &config,
+            &live,
+            &inbox,
+            &mut flow,
+            0,
+        );
+
+        assert!(flow.is_none());
+        assert!(updates(&inbox).is_empty());
     }
 
     #[test]

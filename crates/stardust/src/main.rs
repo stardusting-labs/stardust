@@ -9,6 +9,7 @@
 mod actions;
 mod app;
 mod autostart;
+mod browser;
 mod cli;
 mod deliver;
 mod dnd;

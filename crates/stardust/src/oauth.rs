@@ -3,6 +3,7 @@
 //! A loopback listener exists only while this command runs. The verifier and
 //! the resulting tokens stay in the keychain. The integration stays off.
 
+use crate::browser;
 use crate::deliver::https_post;
 use stardust_core::integrations::{secret_account, SecretSlot, SecretStore};
 use stardust_core::mcp::{
@@ -16,7 +17,15 @@ use uuid::Uuid;
 const PREFERRED_PORT: u16 = 47321;
 const WAIT: Duration = Duration::from_secs(180);
 
-pub fn slack_sign_in(secrets: &dyn SecretStore, id: &str, client_id: &str) -> Result<(), String> {
+pub fn slack_sign_in(
+    secrets: &dyn SecretStore,
+    id: &str,
+    client_id: &str,
+    demo: bool,
+) -> Result<(), String> {
+    if demo {
+        return Err("Slack sign-in is not available in demo mode".to_string());
+    }
     let listener = TcpListener::bind(("127.0.0.1", PREFERRED_PORT))
         .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
         .map_err(|_| "could not listen for the Slack redirect".to_string())?;
@@ -35,7 +44,7 @@ pub fn slack_sign_in(secrets: &dyn SecretStore, id: &str, client_id: &str) -> Re
     let url = slack_authorize_url(client_id, &redirect, &state, &challenge);
     println!("Waiting for Slack to redirect to {redirect}");
     println!("{url}");
-    let _ = open::that(&url);
+    let _ = browser::open(&url, demo);
     let result = wait_for_code(&listener, &state);
     let _ = secrets.delete(&account);
     let code = result?;
@@ -161,4 +170,22 @@ fn valid_code(code: &str) -> bool {
         && code.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/')
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slack_sign_in;
+    use stardust_core::integrations::MemorySecretStore;
+
+    #[test]
+    fn demo_slack_sign_in_stops_before_the_listener_or_browser() {
+        let secrets = MemorySecretStore::new();
+
+        let result = slack_sign_in(&secrets, "ops", "client-id", true);
+
+        assert_eq!(
+            result.unwrap_err(),
+            "Slack sign-in is not available in demo mode"
+        );
+    }
 }
