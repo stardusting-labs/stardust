@@ -114,9 +114,12 @@ pub enum Msg {
     SignInKeysRequesting,
     SignOutFailed,
     SignOutFailedHint,
+    SessionEnds,
+    SessionLimitHint,
+    SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 103] = [
+pub const ALL_MSGS: [Msg; 106] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -220,6 +223,9 @@ pub const ALL_MSGS: [Msg; 103] = [
     Msg::SignInKeysRequesting,
     Msg::SignOutFailed,
     Msg::SignOutFailedHint,
+    Msg::SessionEnds,
+    Msg::SessionLimitHint,
+    Msg::SessionLimitOnly,
 ];
 
 pub fn tr(language: Language, msg: Msg) -> &'static str {
@@ -337,6 +343,9 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInKeysRequesting => "Esc cancels",
         Msg::SignOutFailed => "Could not sign out",
         Msg::SignOutFailedHint => "The keychain still holds the sign-in",
+        Msg::SessionEnds => "Session ends",
+        Msg::SessionLimitHint => "5 min max. Sign in again after.",
+        Msg::SessionLimitOnly => "Sessions last 5 min. Sign in again after they end.",
     }
 }
 

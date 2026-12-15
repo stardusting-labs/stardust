@@ -18,6 +18,7 @@ use crate::i18n::{interval_label, tr, Language, Msg};
 use crate::integrations::{IntegrationKind, IntegrationRecord};
 use crate::pet::{PetScale, PetSkin};
 use crate::schedule::QUICK_PICK_MINUTES;
+use crate::text::session_limit_note;
 
 /// Widest settings line, in characters. The window draws no further.
 pub const SETTINGS_COLUMNS: usize = 52;
@@ -71,6 +72,7 @@ pub enum SignInStage {
 pub struct SettingsView {
     pub signed_in: bool,
     pub sign_in: SignInStage,
+    pub session_expiry: Option<String>,
     pub interval_minutes: Option<u32>,
     pub start_at_login: bool,
     pub start_at_login_available: bool,
@@ -597,6 +599,14 @@ impl SettingsModel {
             text: status,
             focused: false,
         });
+        lines.push(Line {
+            kind: LineKind::Info,
+            text: view
+                .session_expiry
+                .clone()
+                .unwrap_or_else(|| session_limit_note(language)),
+            focused: false,
+        });
         for row in visible_rows(view) {
             let focused = row == self.focused();
             let marker = if focused { "> " } else { "  " };
@@ -950,6 +960,7 @@ mod tests {
         SettingsView {
             signed_in: false,
             sign_in: SignInStage::Idle,
+            session_expiry: None,
             interval_minutes: Some(60),
             start_at_login: false,
             start_at_login_available: true,
@@ -1064,6 +1075,27 @@ mod tests {
         assert!(model
             .focus_label(&view, Language::English)
             .starts_with("Stardust settings - Sign in to ORBIT"));
+    }
+
+    #[test]
+    fn session_lines_state_the_five_minute_limit_with_or_without_an_expiry() {
+        let mut view = view();
+        view.session_expiry = Some("Session ends 14:05. 5 min max. Sign in again after.".into());
+        let model = SettingsModel::new(false);
+        let lines = model.lines(&view, Language::English);
+        assert_eq!(
+            lines[2].text,
+            "Session ends 14:05. 5 min max. Sign in again after."
+        );
+        assert!(lines[2].text.chars().count() <= super::SETTINGS_COLUMNS);
+
+        view.session_expiry = None;
+        let lines = model.lines(&view, Language::English);
+        assert_eq!(
+            lines[2].text,
+            "Sessions last 5 min. Sign in again after they end."
+        );
+        assert!(lines[2].text.chars().count() <= super::SETTINGS_COLUMNS);
     }
 
     #[test]
