@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -399,6 +400,11 @@ impl Config {
         enabled: bool,
     ) -> Result<(), IntegrationError> {
         self.integration_mut(id)?.enabled = enabled;
+        Ok(())
+    }
+
+    pub fn rotate_integration_destination(&mut self, id: &str) -> Result<(), IntegrationError> {
+        self.integration_mut(id)?.destination_generation = Some(Uuid::new_v4().to_string());
         Ok(())
     }
 

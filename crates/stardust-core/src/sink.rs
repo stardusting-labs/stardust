@@ -107,12 +107,14 @@ pub enum SinkError {
     /// integration sends, to this host.
     #[error("this integration needs consent first")]
     NeedsConsent,
+    #[error("the delivery is waiting for its next attempt")]
+    Deferred,
 }
 
 impl SinkError {
     /// Worth sending again from a later check.
     pub fn retry(&self) -> bool {
-        matches!(self, Self::Unreachable | Self::Busy(_))
+        matches!(self, Self::Unreachable | Self::Busy(_) | Self::Deferred)
     }
 
     /// The destination cannot take anything now, whatever the alert: it is

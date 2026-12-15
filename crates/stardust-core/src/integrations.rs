@@ -179,6 +179,8 @@ pub struct IntegrationRecord {
     pub kind: IntegrationKind,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
@@ -207,6 +209,7 @@ impl IntegrationRecord {
             id: parse_id(id)?,
             kind,
             enabled: false,
+            destination_generation: None,
             host: None,
             endpoint: None,
             client_id: None,
@@ -215,6 +218,10 @@ impl IntegrationRecord {
             quiet_high_bypass: None,
             consent: None,
         })
+    }
+
+    pub fn generation(&self) -> &str {
+        self.destination_generation.as_deref().unwrap_or("")
     }
 }
 
