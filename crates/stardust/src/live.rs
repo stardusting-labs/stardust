@@ -4,9 +4,11 @@
 
 use chrono::{DateTime, Utc};
 use stardust_core::connect::FlowPhase;
-use stardust_core::delivery::{DeliveryBoard, Outcome};
+use stardust_core::delivery::{outcome_of_record, DeliveryBoard, Outcome};
+use stardust_core::delivery_log::DeliveryLog;
 use stardust_core::pet::ObservedCheck;
 use stardust_core::session_state::{Session, SessionEffect, SessionEvent, Transition};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// "Send test" requests waiting at once. More clicks are dropped.
@@ -27,6 +29,7 @@ struct Inner {
     tests: Vec<String>,
     sign_out: Option<SignOutTicket>,
     delivery: DeliveryBoard,
+    delivery_log: Option<DeliveryLog>,
     /// The fields below are used only with the launch sign-in window on.
     cancel_requested: bool,
     attempt: u64,
@@ -63,6 +66,7 @@ impl LivePet {
                 tests: Vec::new(),
                 sign_out: None,
                 delivery: DeliveryBoard::default(),
+                delivery_log: None,
                 cancel_requested: false,
                 attempt: 0,
                 session_until: None,
@@ -287,10 +291,36 @@ impl LivePet {
         self.lock().delivery.record(id, outcome);
     }
 
+    pub fn set_delivery_log(&self, log: DeliveryLog) {
+        let mut inner = self.lock();
+        for (id, record) in log.latest_by_destination() {
+            inner.delivery.record(&id, outcome_of_record(&record));
+        }
+        inner.delivery_log = Some(log);
+    }
+
+    pub fn delivery_log(&self) -> Option<DeliveryLog> {
+        self.lock().delivery_log.clone()
+    }
+
     /// Forget a result that no longer says anything, as when the user turns
     /// an integration back on after it was switched off.
     pub fn clear_delivery(&self, id: &str) {
         self.lock().delivery.clear(id);
+    }
+
+    pub fn clear_saved_gone(&self, config_path: &Path, id: &str) {
+        self.clear_delivery(id);
+        let log = self.delivery_log().or_else(|| {
+            DeliveryLog::open(DeliveryLog::next_to_config(config_path))
+                .map_err(|err| eprintln!("stardust: could not open delivery log: {err}"))
+                .ok()
+        });
+        if let Some(log) = log {
+            if let Err(err) = log.clear_gone(id) {
+                eprintln!("stardust: could not clear delivery history: {err}");
+            }
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -386,6 +416,31 @@ mod tests {
         assert_eq!(live.delivery().get("ops"), Some(Outcome::Delivered));
         live.clear_delivery("ops");
         assert_eq!(live.delivery().get("ops"), None);
+    }
+
+    #[test]
+    fn the_panel_starts_with_the_last_saved_delivery_results() {
+        use stardust_core::delivery::Outcome;
+        use stardust_core::delivery_log::{DeliveryLog, DeliveryReason, RetryPolicy};
+
+        let now = chrono::Utc::now();
+        let log = DeliveryLog::in_memory();
+        let stardust_core::delivery_log::Begin::Send { id, .. } =
+            log.begin_test("ops", now).unwrap()
+        else {
+            panic!("first test should send");
+        };
+        log.finish(&id, Ok(()), now, RetryPolicy::once()).unwrap();
+        log.record_skip("quiet", DeliveryReason::QuietHours, now)
+            .unwrap();
+        let live = LivePet::new(1.0);
+        live.set_delivery_log(log);
+        assert_eq!(live.delivery().get("ops"), Some(Outcome::TestSent));
+        assert_eq!(
+            live.delivery().get("quiet"),
+            Some(Outcome::HeldByQuietHours)
+        );
+        assert!(live.delivery_log().is_some());
     }
 
     #[test]

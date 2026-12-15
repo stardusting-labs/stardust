@@ -526,7 +526,9 @@ impl PopupApp {
         });
         if on {
             // A note such as "destination gone" no longer says anything.
-            self.session.live.clear_delivery(id);
+            self.session
+                .live
+                .clear_saved_gone(&self.session.config_path, id);
         }
         self.refresh_tray();
     }
