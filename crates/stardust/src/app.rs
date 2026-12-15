@@ -1,4 +1,5 @@
 use crate::actions::{apply_menu, MenuEffect};
+use crate::browser;
 use crate::cli::{self, AutostartAction, CharacterAction, Command, FeatureAction};
 use crate::deliver;
 use crate::inbox::{Inbox, SignInUpdate, UiMsg};
@@ -747,7 +748,7 @@ fn timer_request_with(
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .features();
-    if features.routing {
+    if features.routing && !live.demo() {
         if let Some(target) = test_send_target(id) {
             return Some(TimerRequest::Test(target.to_string()));
         }
@@ -886,6 +887,9 @@ fn start_flow(
     flow: &mut Option<DeviceFlow>,
     attempt: u64,
 ) {
+    if live.demo() {
+        return;
+    }
     let started_session = live.apply_session(SessionEvent::StartSignIn, Utc::now());
     if !started_session
         .effects
@@ -932,9 +936,7 @@ fn start_flow(
             // https on the configured host only. Detached, so a browser that
             // stays in the foreground does not hold up the check timer.
             if let Some(url) = started.verification_url() {
-                if let Err(err) = open::that_detached(url) {
-                    eprintln!("stardust: could not open the browser: {err}");
-                }
+                let _ = browser::open_detached(url, live.demo());
             }
             *flow = Some(started);
         }
@@ -1067,6 +1069,9 @@ fn send_tests<S: SecretStore>(
     inbox: &Inbox,
     ids: &[String],
 ) {
+    if live.demo() {
+        return;
+    }
     let (records, server_base, language, features, interval_minutes) = {
         let loaded = config.lock().unwrap_or_else(|err| err.into_inner());
         (
@@ -1294,6 +1299,21 @@ async fn run_check<S: TokenStore + SecretStore>(
             let quiet = schedule.is_quiet_at(local);
             let manual = matches!(kind, CheckKind::Manual);
             let interval_minutes = schedule.interval_minutes().unwrap_or(1440);
+            let mut presentation = outcome.presentation;
+            // Demo mode stops before post preparation and routing. Its
+            // backend makes no HTTP request, and this keeps a saved
+            // integration from making one either.
+            if live.demo() || matches!(client, Backend::Demo(_)) {
+                if presentation.show_os_notification {
+                    notify::show(&presentation);
+                }
+                return CheckSignal {
+                    presentation,
+                    publish: true,
+                    soften: false,
+                    posts: None,
+                };
+            }
             let summary_only: Vec<IntegrationRecord>;
             let summary_records: &[IntegrationRecord] = if panel_on {
                 // What consent states holds only for the per-alert posts.
@@ -1316,7 +1336,6 @@ async fn run_check<S: TokenStore + SecretStore>(
                     server_base: &server_base,
                 },
             );
-            let mut presentation = outcome.presentation;
             let mut posts = None;
             if !routing_on && !panel_on {
                 deliver::deliver(&notes);
@@ -1576,8 +1595,8 @@ fn print_lines(lines: &[String]) {
 mod tests {
     use super::{
         delivery_journal, demo_sign_out_refused, finish_sign_out_on_quit, first_run_connect,
-        open_backend, plan_next, run_check, run_requests, soft_signal, start_flow, step_flow,
-        timer_request, timer_request_with, Backend, TimerRequest,
+        open_backend, plan_next, run_check, run_requests, send_tests, soft_signal, start_flow,
+        step_flow, timer_request, timer_request_with, Backend, TimerRequest,
     };
     use crate::inbox::{Inbox, SignInUpdate, UiMsg};
     use crate::live::LivePet;
@@ -1589,7 +1608,7 @@ mod tests {
     use stardust_core::config::{parse_config, Config, Feature};
     use stardust_core::connect::{DeviceFlow, FlowPhase};
     use stardust_core::http::HttpOrbitClient;
-    use stardust_core::integrations::{SecretError, SecretStore};
+    use stardust_core::integrations::{IntegrationKind, SecretError, SecretStore};
     use stardust_core::pet::ObservedCheck;
     use stardust_core::policy::Notice;
     use stardust_core::session_state::{SessionEvent, SessionState};
@@ -1606,6 +1625,7 @@ mod tests {
     struct TestStore {
         tokens: MemoryTokenStore,
         refuse_store: bool,
+        secret_reads: std::sync::atomic::AtomicUsize,
     }
 
     impl TestStore {
@@ -1613,6 +1633,7 @@ mod tests {
             Self {
                 tokens: MemoryTokenStore::new(),
                 refuse_store: false,
+                secret_reads: std::sync::atomic::AtomicUsize::new(0),
             }
         }
     }
@@ -1637,6 +1658,8 @@ mod tests {
             Ok(())
         }
         fn get(&self, _: &str) -> Result<Option<String>, SecretError> {
+            self.secret_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(None)
         }
         fn delete(&self, _: &str) -> Result<(), SecretError> {
@@ -1811,6 +1834,7 @@ mod tests {
         let store = TestStore {
             tokens: MemoryTokenStore::new(),
             refuse_store: true,
+            secret_reads: std::sync::atomic::AtomicUsize::new(0),
         };
         let mut flow = None;
         let attempt = live.request_new_sign_in();
@@ -2090,6 +2114,28 @@ mod tests {
             })
             .collect();
         assert_eq!(stamps, [old, new]);
+    }
+
+    #[test]
+    fn a_demo_sign_in_never_starts_a_device_flow() {
+        let orbit = server(|| (200, token_body()));
+        let config = config_on(orbit.base(), &[]);
+        let live_backend = backend(orbit.base());
+        let (live, inbox) = (LivePet::new(1.0), Inbox::new());
+        live.set_demo(true);
+        let mut flow: Option<DeviceFlow> = None;
+
+        start_flow(
+            client_of(&live_backend),
+            &config,
+            &live,
+            &inbox,
+            &mut flow,
+            0,
+        );
+
+        assert!(flow.is_none());
+        assert!(updates(&inbox).is_empty());
     }
 
     #[test]
@@ -2414,6 +2460,99 @@ mod tests {
     fn demo_sign_out_is_refused_for_every_feature_combination() {
         assert!(demo_sign_out_refused(true));
         assert!(!demo_sign_out_refused(false));
+    }
+
+    #[test]
+    fn a_demo_check_prepares_no_posts_and_reads_no_integration_secrets() {
+        for features in [
+            &[][..],
+            &[Feature::Routing][..],
+            &[Feature::IntegrationsPanel][..],
+            &[Feature::Routing, Feature::IntegrationsPanel][..],
+        ] {
+            let mut config = config_on("http://127.0.0.1:1", features);
+            {
+                let config = config.get_mut().unwrap();
+                config
+                    .add_integration(IntegrationKind::SlackIncoming, "ops")
+                    .unwrap();
+                config
+                    .set_integration_host("ops", "hooks.slack.com")
+                    .unwrap();
+                config.set_integration_enabled("ops", true).unwrap();
+            }
+            let backend = open_backend(true, "http://127.0.0.1:1").unwrap();
+            let (live, store) = (LivePet::new(1.0), TestStore::new());
+            let path = std::env::temp_dir()
+                .join(format!("stardust-test-{}", uuid::Uuid::new_v4()))
+                .join("config.json");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let signal = runtime.block_on(run_check(
+                &backend,
+                &config,
+                &path,
+                &store,
+                &live,
+                &mut stardust_core::route::Router::new(),
+                &CheckKind::Manual,
+                false,
+            ));
+            assert!(signal.posts.is_none(), "{features:?}");
+            assert_eq!(
+                store
+                    .secret_reads
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "{features:?}"
+            );
+        }
+    }
+
+    struct PanicSecrets;
+
+    impl SecretStore for PanicSecrets {
+        fn put(&self, _: &str, _: &str) -> Result<(), SecretError> {
+            panic!("demo touched a saved secret")
+        }
+        fn get(&self, _: &str) -> Result<Option<String>, SecretError> {
+            panic!("demo touched a saved secret")
+        }
+        fn delete(&self, _: &str) -> Result<(), SecretError> {
+            panic!("demo touched a saved secret")
+        }
+    }
+
+    #[test]
+    fn a_demo_send_test_reads_no_secrets_and_sends_nothing() {
+        let config = config_on("http://127.0.0.1:1", &[Feature::Routing]);
+        let live = LivePet::new(1.0);
+        live.set_demo(true);
+        live.request_test("ops");
+        assert!(live.take_tests().is_empty());
+        let inbox = Inbox::new();
+        send_tests(
+            &config,
+            Path::new("/tmp/stardust-demo-send-test.json"),
+            &PanicSecrets,
+            &live,
+            &inbox,
+            &["ops".to_string()],
+        );
+        assert!(inbox.try_pop().is_none());
+        assert_eq!(live.delivery().get("ops"), None);
+    }
+
+    #[test]
+    fn a_demo_tray_send_test_never_becomes_a_timer_request() {
+        let config = config_on("http://127.0.0.1:1", &[Feature::Routing]);
+        let live = LivePet::new(1.0);
+        live.set_demo(true);
+        let menu_id = stardust_core::text::test_send_menu_id("ops");
+        let read_session = || panic!("demo read the keychain");
+        assert!(timer_request_with(&config, &live, &menu_id, &read_session).is_none());
     }
 
     #[test]
