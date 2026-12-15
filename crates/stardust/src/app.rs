@@ -293,9 +293,7 @@ fn run_loop(path: PathBuf, headless: bool, demo: bool) -> Result<(), String> {
         .features()
         .routes_remote();
     if !demo && routes_remote {
-        let delivery_log = DeliveryLog::open(DeliveryLog::next_to_config(&path))
-            .map_err(|err| format!("could not open delivery log: {err}"))?;
-        live.set_delivery_log(delivery_log);
+        restore_delivery_log(&path, &live);
     }
     let scheduler = {
         let config = Arc::clone(&config);
@@ -607,6 +605,19 @@ fn delivery_journal(path: &Path, live: &LivePet) -> Option<DeliveryLog> {
     }
 }
 
+fn restore_delivery_log(path: &Path, live: &LivePet) -> bool {
+    match DeliveryLog::open(DeliveryLog::next_to_config(path)) {
+        Ok(log) => {
+            live.set_delivery_log(log);
+            true
+        }
+        Err(err) => {
+            eprintln!("stardust: remote delivery is paused until its log can be read: {err}");
+            false
+        }
+    }
+}
+
 /// Hand a check to the tray and the windows, then make its sink posts, so
 /// the bubble does not wait for the network.
 fn publish(
@@ -623,11 +634,11 @@ fn publish(
         inbox.push(UiMsg::Checked(signal.presentation));
     }
     if let Some(posts) = signal.posts {
-        deliver::deliver(&posts.notes);
         let Some(log) = delivery_journal(path, live) else {
             eprintln!("stardust: remote delivery skipped; its log is unavailable");
             return;
         };
+        deliver::deliver(&posts.notes);
         let transport = HttpsTransport::new();
         let check = posts.routing(tokens);
         if posts.panel {
@@ -2171,6 +2182,27 @@ mod tests {
         assert!(restarted.delivery_log().is_none());
         assert!(delivery_journal(&path, &restarted).is_some());
         assert_eq!(restarted.delivery().get("ops"), Some(Outcome::NeedsConsent));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_bad_delivery_log_pauses_remote_delivery_without_overwriting_it() {
+        use stardust_core::delivery_log::DeliveryLog;
+
+        let dir = std::env::temp_dir().join(format!("stardust-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let log_path = DeliveryLog::next_to_config(&path);
+        std::fs::write(&log_path, b"{not json").unwrap();
+        let live = LivePet::new(1.0);
+
+        assert!(!super::restore_delivery_log(&path, &live));
+        assert!(live.delivery_log().is_none());
+        assert_eq!(std::fs::read(&log_path).unwrap(), b"{not json");
+
+        std::fs::write(&log_path, br#"{"version":3,"records":[]}"#).unwrap();
+        assert!(super::restore_delivery_log(&path, &live));
+        assert!(live.delivery_log().is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 

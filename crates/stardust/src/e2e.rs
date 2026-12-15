@@ -9,7 +9,7 @@ use crate::app::apply_outcomes;
 use crate::inbox::{Inbox, UiMsg};
 use crate::integrations_cmd::{save_url, settle_consent};
 use crate::live::LivePet;
-use crate::routing::{route_consented, route_local, CheckRouting};
+use crate::routing::{route_consented, route_consented_logged, route_local, CheckRouting};
 use chrono::Utc;
 use stardust_core::api::{
     AlertItem, DEFAULT_SERVER_BASE, PATH_DESKTOP_ALERTS, PATH_DESKTOP_STATUS, PATH_DEVICE_CODE,
@@ -19,6 +19,7 @@ use stardust_core::check::{perform_check, CheckKind};
 use stardust_core::config::{load_config, save_config, Config, Feature};
 use stardust_core::connect::{DeviceFlow, FlowStep};
 use stardust_core::delivery::Outcome;
+use stardust_core::delivery_log::DeliveryLog;
 use stardust_core::http::HttpOrbitClient;
 use stardust_core::integrations::{IntegrationKind, MemorySecretStore, SecretStore};
 use stardust_core::outbound::verify;
@@ -27,7 +28,7 @@ use stardust_core::session::{current_access, stored_from_response, Access};
 use stardust_core::testserver::{LocalTransport, Reply, Request, TestServer};
 use stardust_core::token::{MemoryTokenStore, TokenStore};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -203,6 +204,25 @@ impl Computer {
         let outcomes = route_consented(&mut self.router, &check, transport);
         apply_outcomes(&self.config, &self.path, &self.live, &self.inbox, &outcomes);
         (local.shown, outcomes)
+    }
+
+    fn check_logged(&mut self, transport: &LocalTransport) -> Vec<(String, Outcome)> {
+        let items = self.alerts();
+        let records = self.config.lock().unwrap().integrations().to_vec();
+        let check = CheckRouting {
+            records: &records,
+            secrets: &self.secrets,
+            items: &items,
+            server_base: DEFAULT_SERVER_BASE,
+            quiet: false,
+            now: Instant::now(),
+            interval_minutes: 60,
+        };
+        let log = self.live.delivery_log().expect("the saved journal is open");
+        let _ = route_local(&mut self.router, &check, &|| false);
+        let outcomes = route_consented_logged(&mut self.router, &check, transport, &log);
+        apply_outcomes(&self.config, &self.path, &self.live, &self.inbox, &outcomes);
+        outcomes
     }
 }
 
@@ -494,6 +514,72 @@ fn a_destination_that_is_gone_is_switched_off_saved_and_announced_once() {
         }
     }
     assert_eq!(bubbles, 0, "announced once");
+}
+
+#[test]
+fn turning_a_repaired_destination_back_on_contacts_it_again() {
+    let listed = Arc::new(Mutex::new(vec![alert_json("a1", "medium")]));
+    let orbit = orbit(Arc::clone(&listed));
+    let mut computer = sign_in(&orbit);
+    let gone = Arc::new(AtomicBool::new(true));
+    let sinks = {
+        let gone = Arc::clone(&gone);
+        TestServer::start(move |request| match request.path() {
+            JSON_PATH if gone.load(Ordering::SeqCst) => Reply::empty(410),
+            JSON_PATH => Reply::empty(204),
+            _ => Reply::json(401, "invalid_token"),
+        })
+    };
+    let transport = LocalTransport::to(&sinks);
+    computer.connect(
+        IntegrationKind::GenericJson,
+        "json",
+        &format!("https://hooks.example{JSON_PATH}"),
+        Some(SIGNING_SECRET),
+    );
+    let log = DeliveryLog::open(DeliveryLog::next_to_config(&computer.path)).unwrap();
+    computer.live.set_delivery_log(log);
+    while computer.inbox.try_pop().is_some() {}
+
+    let outcomes = computer.check_logged(&transport);
+    assert_eq!(outcome(&outcomes, "json"), Some(Outcome::GoneDisabled));
+    assert_eq!(sinks.count(JSON_PATH), 1);
+    let before = {
+        let config = computer.config.lock().unwrap();
+        config
+            .integrations()
+            .iter()
+            .find(|record| record.id == "json")
+            .map(|record| record.enabled)
+    };
+    assert_eq!(before, Some(false));
+    while computer.inbox.try_pop().is_some() {}
+
+    {
+        let mut config = computer.config.lock().unwrap();
+        config.set_integration_enabled("json", true).unwrap();
+        save_config(&computer.path, &config).unwrap();
+    }
+    computer.live.clear_saved_gone(&computer.path, "json");
+    assert_eq!(computer.live.delivery().get("json"), None);
+    gone.store(false, Ordering::SeqCst);
+
+    let outcomes = computer.check_logged(&transport);
+    assert_eq!(outcome(&outcomes, "json"), Some(Outcome::Delivered));
+    assert_eq!(
+        sinks.count(JSON_PATH),
+        2,
+        "the repaired endpoint was called"
+    );
+    let config = computer.config.lock().unwrap();
+    assert_eq!(
+        config
+            .integrations()
+            .iter()
+            .find(|record| record.id == "json")
+            .map(|record| record.enabled),
+        Some(true)
+    );
 }
 
 #[test]

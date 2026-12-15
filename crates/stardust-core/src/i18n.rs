@@ -68,6 +68,10 @@ pub enum Msg {
     StatusNoDeliveryYet,
     OutcomeDelivered,
     OutcomeRetryPending,
+    OutcomeConnectionOrTimeout,
+    OutcomeServerError,
+    OutcomeRetryExhausted,
+    OutcomeInterrupted,
     OutcomeRefused,
     OutcomeGoneDisabled,
     OutcomeRateLimited,
@@ -112,7 +116,7 @@ pub enum Msg {
     SignOutFailedHint,
 }
 
-pub const ALL_MSGS: [Msg; 99] = [
+pub const ALL_MSGS: [Msg; 103] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -170,6 +174,10 @@ pub const ALL_MSGS: [Msg; 99] = [
     Msg::StatusNoDeliveryYet,
     Msg::OutcomeDelivered,
     Msg::OutcomeRetryPending,
+    Msg::OutcomeConnectionOrTimeout,
+    Msg::OutcomeServerError,
+    Msg::OutcomeRetryExhausted,
+    Msg::OutcomeInterrupted,
     Msg::OutcomeRefused,
     Msg::OutcomeGoneDisabled,
     Msg::OutcomeRateLimited,
@@ -279,6 +287,10 @@ fn english(msg: Msg) -> &'static str {
         Msg::StatusNoDeliveryYet => "No delivery yet",
         Msg::OutcomeDelivered => "Delivered",
         Msg::OutcomeRetryPending => "Retry pending",
+        Msg::OutcomeConnectionOrTimeout => "Connection failed",
+        Msg::OutcomeServerError => "Server error",
+        Msg::OutcomeRetryExhausted => "Retries exhausted",
+        Msg::OutcomeInterrupted => "Interrupted",
         Msg::OutcomeRefused => "Refused by destination",
         Msg::OutcomeGoneDisabled => "Turned off: destination gone",
         Msg::OutcomeRateLimited => "Rate limited",

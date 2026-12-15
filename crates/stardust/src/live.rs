@@ -8,6 +8,7 @@ use stardust_core::delivery::{outcome_of_record, DeliveryBoard, Outcome};
 use stardust_core::delivery_log::DeliveryLog;
 use stardust_core::pet::ObservedCheck;
 use stardust_core::session_state::{Session, SessionEffect, SessionEvent, Transition};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// "Send test" requests waiting at once. More clicks are dropped.
@@ -303,6 +304,20 @@ impl LivePet {
     /// an integration back on after it was switched off.
     pub fn clear_delivery(&self, id: &str) {
         self.lock().delivery.clear(id);
+    }
+
+    pub fn clear_saved_gone(&self, config_path: &Path, id: &str) {
+        self.clear_delivery(id);
+        let log = self.delivery_log().or_else(|| {
+            DeliveryLog::open(DeliveryLog::next_to_config(config_path))
+                .map_err(|err| eprintln!("stardust: could not open delivery log: {err}"))
+                .ok()
+        });
+        if let Some(log) = log {
+            if let Err(err) = log.clear_gone(id) {
+                eprintln!("stardust: could not clear delivery history: {err}");
+            }
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {

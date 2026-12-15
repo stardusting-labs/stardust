@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 pub const MAX_ATTEMPTS: u32 = 5;
 pub const MAX_NON_ALERT_RECORDS: usize = 512;
-const FILE_VERSION: u32 = 2;
+const FILE_VERSION: u32 = 3;
+const MIN_FILE_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
@@ -97,6 +98,8 @@ pub enum DeliveryReason {
 pub struct DeliveryRecord {
     pub id: String,
     pub destination_id: String,
+    #[serde(default)]
+    pub destination_generation: String,
     pub kind: DeliveryKind,
     pub attempt: u32,
     pub result: DeliveryResult,
@@ -137,35 +140,29 @@ impl DeliveryLog {
 
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, DeliveryLogError> {
         let path = path.into();
-        let mut records = match fs::read(&path) {
-            Ok(bytes) => {
-                let file: DeliveryFile =
-                    serde_json::from_slice(&bytes).map_err(DeliveryLogError::Parse)?;
-                if file.version != FILE_VERSION {
-                    return Err(DeliveryLogError::Version(file.version));
-                }
-                file.records
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(err) => return Err(DeliveryLogError::Read(err)),
-        };
-        let mut interrupted = false;
-        for record in &mut records {
-            if record.result == DeliveryResult::InFlight {
-                record.result = DeliveryResult::Failed;
-                record.reason = Some(DeliveryReason::Interrupted);
-                record.next_attempt_at = None;
-                interrupted = true;
-            }
-        }
+        let read_path = path.clone();
         let log = Self {
             inner: Arc::new(Mutex::new(Inner {
                 path: Some(path),
-                records,
+                records: Vec::new(),
             })),
         };
-        if interrupted {
-            log.persist()?;
+        {
+            let mut inner = log.lock();
+            let _file_lock = lock_file(&inner)?;
+            inner.records = read_records(&read_path)?;
+            let mut interrupted = false;
+            for record in &mut inner.records {
+                if record.result == DeliveryResult::InFlight {
+                    record.result = DeliveryResult::Failed;
+                    record.reason = Some(DeliveryReason::Interrupted);
+                    record.next_attempt_at = None;
+                    interrupted = true;
+                }
+            }
+            if interrupted {
+                log.persist_locked(&inner)?;
+            }
         }
         Ok(log)
     }
@@ -182,10 +179,28 @@ impl DeliveryLog {
         now: DateTime<Utc>,
         policy: RetryPolicy,
     ) -> Result<Begin, DeliveryLogError> {
-        let id = stable_id(destination_id, DeliveryKind::Alert, alert_id);
+        self.begin_alert_for_generation(destination_id, "", alert_id, severity, now, policy)
+    }
+
+    pub fn begin_alert_for_generation(
+        &self,
+        destination_id: &str,
+        destination_generation: &str,
+        alert_id: &str,
+        severity: Severity,
+        now: DateTime<Utc>,
+        policy: RetryPolicy,
+    ) -> Result<Begin, DeliveryLogError> {
+        let id = stable_id_for_generation(
+            destination_id,
+            destination_generation,
+            DeliveryKind::Alert,
+            alert_id,
+        );
         self.begin(
             id,
             destination_id,
+            destination_generation,
             DeliveryKind::Alert,
             now,
             policy,
@@ -198,9 +213,19 @@ impl DeliveryLog {
         destination_id: &str,
         now: DateTime<Utc>,
     ) -> Result<Begin, DeliveryLogError> {
+        self.begin_test_for_generation(destination_id, "", now)
+    }
+
+    pub fn begin_test_for_generation(
+        &self,
+        destination_id: &str,
+        destination_generation: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Begin, DeliveryLogError> {
         self.begin(
             Uuid::new_v4().to_string(),
             destination_id,
+            destination_generation,
             DeliveryKind::Test,
             now,
             RetryPolicy::once(),
@@ -214,15 +239,29 @@ impl DeliveryLog {
         reason: DeliveryReason,
         now: DateTime<Utc>,
     ) -> Result<(), DeliveryLogError> {
-        let id = stable_id(
+        self.record_skip_for_generation(destination_id, "", reason, now)
+    }
+
+    pub fn record_skip_for_generation(
+        &self,
+        destination_id: &str,
+        destination_generation: &str,
+        reason: DeliveryReason,
+        now: DateTime<Utc>,
+    ) -> Result<(), DeliveryLogError> {
+        let id = stable_id_for_generation(
             destination_id,
+            destination_generation,
             DeliveryKind::State,
             &format!("skip:{reason:?}"),
         );
         let mut inner = self.lock();
+        let _file_lock = lock_file(&inner)?;
+        reload_locked(&mut inner)?;
         let record = DeliveryRecord {
             id,
             destination_id: destination_id.to_string(),
+            destination_generation: destination_generation.to_string(),
             kind: DeliveryKind::State,
             attempt: 0,
             result: DeliveryResult::Skipped,
@@ -245,6 +284,8 @@ impl DeliveryLog {
         policy: RetryPolicy,
     ) -> Result<Option<DeliveryRecord>, DeliveryLogError> {
         let mut inner = self.lock();
+        let _file_lock = lock_file(&inner)?;
+        reload_locked(&mut inner)?;
         let Some(at) = inner.records.iter().position(|record| record.id == id) else {
             return Ok(None);
         };
@@ -283,19 +324,21 @@ impl DeliveryLog {
     }
 
     pub fn record(&self, id: &str) -> Option<DeliveryRecord> {
-        self.lock()
-            .records
-            .iter()
-            .find(|record| record.id == id)
-            .cloned()
+        let mut inner = self.lock();
+        self.refresh_for_read(&mut inner);
+        inner.records.iter().find(|record| record.id == id).cloned()
     }
 
     pub fn records(&self) -> Vec<DeliveryRecord> {
-        self.lock().records.clone()
+        let mut inner = self.lock();
+        self.refresh_for_read(&mut inner);
+        inner.records.clone()
     }
 
     pub fn last_for(&self, destination_id: &str) -> Option<DeliveryRecord> {
-        self.lock()
+        let mut inner = self.lock();
+        self.refresh_for_read(&mut inner);
+        inner
             .records
             .iter()
             .filter(|record| record.destination_id == destination_id)
@@ -303,9 +346,62 @@ impl DeliveryLog {
             .cloned()
     }
 
+    pub fn last_for_generation(
+        &self,
+        destination_id: &str,
+        destination_generation: &str,
+    ) -> Option<DeliveryRecord> {
+        let mut inner = self.lock();
+        self.refresh_for_read(&mut inner);
+        inner
+            .records
+            .iter()
+            .filter(|record| {
+                record.destination_id == destination_id
+                    && record.destination_generation == destination_generation
+            })
+            .max_by_key(|record| record.at)
+            .cloned()
+    }
+
+    pub fn last_alert_for_generation(
+        &self,
+        destination_id: &str,
+        destination_generation: &str,
+    ) -> Option<DeliveryRecord> {
+        let mut inner = self.lock();
+        self.refresh_for_read(&mut inner);
+        inner
+            .records
+            .iter()
+            .filter(|record| {
+                record.destination_id == destination_id
+                    && record.destination_generation == destination_generation
+                    && record.kind == DeliveryKind::Alert
+            })
+            .max_by_key(|record| record.at)
+            .cloned()
+    }
+
+    pub fn clear_gone(&self, destination_id: &str) -> Result<(), DeliveryLogError> {
+        let mut inner = self.lock();
+        let _file_lock = lock_file(&inner)?;
+        reload_locked(&mut inner)?;
+        let before = inner.records.len();
+        inner.records.retain(|record| {
+            record.destination_id != destination_id || record.reason != Some(DeliveryReason::Gone)
+        });
+        if inner.records.len() == before {
+            return Ok(());
+        }
+        self.persist_locked(&inner)
+    }
+
     pub fn latest_by_destination(&self) -> Vec<(String, DeliveryRecord)> {
+        let mut inner = self.lock();
+        self.refresh_for_read(&mut inner);
         let mut latest: Vec<(String, DeliveryRecord)> = Vec::new();
-        for record in self.lock().records.iter() {
+        for record in inner.records.iter() {
             match latest
                 .iter_mut()
                 .find(|(id, _)| id == &record.destination_id)
@@ -318,21 +414,26 @@ impl DeliveryLog {
         latest
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn begin(
         &self,
         id: String,
         destination_id: &str,
+        destination_generation: &str,
         kind: DeliveryKind,
         now: DateTime<Utc>,
         policy: RetryPolicy,
         severity: Option<Severity>,
     ) -> Result<Begin, DeliveryLogError> {
         let mut inner = self.lock();
+        let _file_lock = lock_file(&inner)?;
+        reload_locked(&mut inner)?;
         let existing = inner.records.iter().position(|record| record.id == id);
         let Some(at) = existing else {
             let record = DeliveryRecord {
                 id: id.clone(),
                 destination_id: destination_id.to_string(),
+                destination_generation: destination_generation.to_string(),
                 kind,
                 attempt: 1,
                 result: DeliveryResult::InFlight,
@@ -430,9 +531,16 @@ impl DeliveryLog {
         self.inner.lock().unwrap_or_else(|err| err.into_inner())
     }
 
-    fn persist(&self) -> Result<(), DeliveryLogError> {
-        let inner = self.lock();
-        self.persist_locked(&inner)
+    fn refresh_for_read(&self, inner: &mut Inner) {
+        let Some(path) = inner.path.clone() else {
+            return;
+        };
+        let Ok(_file_lock) = lock_file(inner) else {
+            return;
+        };
+        if let Ok(records) = read_records(&path) {
+            inner.records = records;
+        }
     }
 
     fn persist_locked(&self, inner: &Inner) -> Result<(), DeliveryLogError> {
@@ -448,6 +556,55 @@ impl DeliveryLog {
     }
 }
 
+fn read_records(path: &Path) -> Result<Vec<DeliveryRecord>, DeliveryLogError> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let file: DeliveryFile =
+                serde_json::from_slice(&bytes).map_err(DeliveryLogError::Parse)?;
+            if !(MIN_FILE_VERSION..=FILE_VERSION).contains(&file.version) {
+                return Err(DeliveryLogError::Version(file.version));
+            }
+            Ok(file.records)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(DeliveryLogError::Read(err)),
+    }
+}
+
+fn reload_locked(inner: &mut Inner) -> Result<(), DeliveryLogError> {
+    let Some(path) = inner.path.clone() else {
+        return Ok(());
+    };
+    inner.records = read_records(&path)?;
+    Ok(())
+}
+
+fn lock_file(inner: &Inner) -> Result<Option<File>, DeliveryLogError> {
+    let Some(path) = &inner.path else {
+        return Ok(None);
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(DeliveryLogError::Lock)?;
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path(path))
+        .map_err(DeliveryLogError::Lock)?;
+    file.lock().map_err(DeliveryLogError::Lock)?;
+    Ok(Some(file))
+}
+
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeliveryFile {
@@ -459,6 +616,8 @@ struct DeliveryFile {
 pub enum DeliveryLogError {
     #[error("could not read the delivery log: {0}")]
     Read(std::io::Error),
+    #[error("could not lock the delivery log: {0}")]
+    Lock(std::io::Error),
     #[error("could not parse the delivery log: {0}")]
     Parse(serde_json::Error),
     #[error("delivery log version {0} is not supported")]
@@ -477,10 +636,23 @@ fn severity_rank(severity: Severity) -> u8 {
     }
 }
 
+#[cfg(test)]
 fn stable_id(destination_id: &str, kind: DeliveryKind, key: &str) -> String {
-    let digest = Sha256::digest(format!(
-        "stardust-delivery\n{destination_id}\n{kind:?}\n{key}"
-    ));
+    stable_id_for_generation(destination_id, "", kind, key)
+}
+
+fn stable_id_for_generation(
+    destination_id: &str,
+    destination_generation: &str,
+    kind: DeliveryKind,
+    key: &str,
+) -> String {
+    let identity = if destination_generation.is_empty() {
+        format!("stardust-delivery\n{destination_id}\n{kind:?}\n{key}")
+    } else {
+        format!("stardust-delivery\n{destination_id}\n{destination_generation}\n{kind:?}\n{key}")
+    };
+    let digest = Sha256::digest(identity);
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_custom_bytes(bytes)
@@ -491,6 +663,7 @@ fn stable_id(destination_id: &str, kind: DeliveryKind, key: &str) -> String {
 pub struct JournalSink<'a> {
     inner: WebhookSink<'a>,
     log: DeliveryLog,
+    destination_generation: String,
     now: DateTime<Utc>,
     policy: RetryPolicy,
     called: Cell<bool>,
@@ -499,9 +672,19 @@ pub struct JournalSink<'a> {
 
 impl<'a> JournalSink<'a> {
     pub fn new(inner: WebhookSink<'a>, log: &DeliveryLog, now: DateTime<Utc>) -> Self {
+        Self::with_generation(inner, "", log, now)
+    }
+
+    pub fn with_generation(
+        inner: WebhookSink<'a>,
+        destination_generation: &str,
+        log: &DeliveryLog,
+        now: DateTime<Utc>,
+    ) -> Self {
         Self {
             inner,
             log: log.clone(),
+            destination_generation: destination_generation.to_string(),
             now,
             policy: RetryPolicy::default(),
             called: Cell::new(false),
@@ -531,8 +714,9 @@ impl Sink for JournalSink<'_> {
         self.called.set(true);
         let begin = self
             .log
-            .begin_alert(
+            .begin_alert_for_generation(
                 self.inner.id(),
+                &self.destination_generation,
                 &alert.id,
                 alert.severity,
                 self.now,
@@ -756,6 +940,27 @@ mod tests {
             Begin::Send { id, .. } => id.clone(),
             other => panic!("expected send, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn two_open_logs_keep_each_others_records() {
+        let dir = TempDir::new();
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+        let app = DeliveryLog::open(dir.file()).unwrap();
+        let cli = DeliveryLog::open(dir.file()).unwrap();
+        let alert = first_id(
+            &app.begin_alert("ops", "alert-a", Severity::High, now, RetryPolicy::once())
+                .unwrap(),
+        );
+        app.finish(&alert, Ok(()), now, RetryPolicy::once())
+            .unwrap();
+
+        let test = first_id(&cli.begin_test("ops", now).unwrap());
+        cli.finish(&test, Ok(()), now, RetryPolicy::once()).unwrap();
+
+        let reopened = DeliveryLog::open(dir.file()).unwrap();
+        assert!(reopened.record(&alert).is_some(), "the CLI lost the alert");
+        assert!(reopened.record(&test).is_some(), "the app lost the test");
     }
 
     #[test]
@@ -1014,5 +1219,85 @@ mod tests {
         let again = stable_id("ops", DeliveryKind::Alert, "alert-a\nhigh");
         assert_eq!(first, again);
         assert_ne!(first, a);
+    }
+
+    #[test]
+    fn a_new_destination_generation_does_not_inherit_receipts() {
+        let log = DeliveryLog::in_memory();
+        let policy = RetryPolicy::default();
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+        let first = first_id(
+            &log.begin_alert_for_generation(
+                "ops",
+                "old-destination",
+                "alert-a",
+                Severity::High,
+                now,
+                policy,
+            )
+            .unwrap(),
+        );
+        log.finish(&first, Ok(()), now, policy).unwrap();
+        assert!(matches!(
+            log.begin_alert_for_generation(
+                "ops",
+                "old-destination",
+                "alert-a",
+                Severity::High,
+                now,
+                policy,
+            )
+            .unwrap(),
+            Begin::Skip
+        ));
+
+        let second = first_id(
+            &log.begin_alert_for_generation(
+                "ops",
+                "new-destination",
+                "alert-a",
+                Severity::High,
+                now + chrono::Duration::seconds(1),
+                policy,
+            )
+            .unwrap(),
+        );
+        assert_ne!(first, second);
+        log.finish(&second, Ok(()), now, policy).unwrap();
+        assert_eq!(log.records().len(), 2);
+    }
+
+    #[test]
+    fn enabling_a_destination_clears_its_saved_gone_state() {
+        let log = DeliveryLog::in_memory();
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 12, 0, 0).unwrap();
+        log.record_skip_for_generation("ops", "old-destination", DeliveryReason::Gone, now)
+            .unwrap();
+        log.record_skip_for_generation("ops", "new-destination", DeliveryReason::NotReady, now)
+            .unwrap();
+        assert_eq!(
+            log.last_for_generation("ops", "old-destination")
+                .unwrap()
+                .reason,
+            Some(DeliveryReason::Gone)
+        );
+
+        log.clear_gone("ops").unwrap();
+        assert!(log.last_for_generation("ops", "old-destination").is_none());
+        assert_eq!(
+            log.last_for_generation("ops", "new-destination")
+                .unwrap()
+                .reason,
+            Some(DeliveryReason::NotReady)
+        );
+    }
+
+    #[test]
+    fn an_unreadable_log_is_left_in_place_for_recovery() {
+        let dir = TempDir::new();
+        let path = dir.file();
+        std::fs::write(&path, b"{ not json").unwrap();
+        assert!(DeliveryLog::open(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ not json");
     }
 }

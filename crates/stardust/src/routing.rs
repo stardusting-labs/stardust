@@ -263,18 +263,20 @@ impl Sink for MaybeJournal<'_> {
 }
 
 fn wrap_sinks<'a>(
-    sinks: Vec<(SinkRule, WebhookSink<'a>)>,
+    sinks: Vec<(SinkRule, WebhookSink<'a>, String)>,
     log: Option<&DeliveryLog>,
-) -> Vec<(SinkRule, MaybeJournal<'a>)> {
+) -> Vec<(SinkRule, MaybeJournal<'a>, String)> {
     let now = Utc::now();
     sinks
         .into_iter()
-        .map(|(rule, sink)| {
+        .map(|(rule, sink, generation)| {
             let sink = match log {
-                Some(log) => MaybeJournal::Journal(JournalSink::new(sink, log, now)),
+                Some(log) => {
+                    MaybeJournal::Journal(JournalSink::with_generation(sink, &generation, log, now))
+                }
                 None => MaybeJournal::Plain(sink),
             };
-            (rule, sink)
+            (rule, sink, generation)
         })
         .collect()
 }
@@ -282,12 +284,12 @@ fn wrap_sinks<'a>(
 fn route_sinks(
     router: &mut Router,
     alerts: &[Alert],
-    sinks: &[(SinkRule, MaybeJournal<'_>)],
+    sinks: &[(SinkRule, MaybeJournal<'_>, String)],
     check: &CheckRouting<'_>,
 ) -> RouteReport {
     let routes: Vec<Route<'_>> = sinks
         .iter()
-        .map(|(rule, sink)| Route {
+        .map(|(rule, sink, _)| Route {
             id: sink.id(),
             rule: *rule,
             sink,
@@ -354,7 +356,7 @@ fn route_remote_inner(
     let sinks = wrap_sinks(sinks, log);
     let report = route_sinks(router, &alerts, &sinks, check);
     log_errors(&report);
-    for (_, sink) in &sinks {
+    for (_, sink, _) in &sinks {
         if sink.is_journaled() && !sink.attempted() {
             continue;
         }
@@ -400,13 +402,18 @@ fn route_consented_inner(
 ) -> Vec<(String, Outcome)> {
     let alerts = check.alerts();
     let mut outcomes = Vec::new();
-    let mut sinks: Vec<(SinkRule, WebhookSink<'_>)> = Vec::new();
+    let mut sinks: Vec<(SinkRule, WebhookSink<'_>, String)> = Vec::new();
     for record in check.records.iter().filter(|record| record.enabled) {
         let Some(kind) = SinkKind::with_panel(record.kind) else {
             continue;
         };
         if !has_valid_consent(record) {
-            record_skip(log, &record.id, DeliveryReason::NeedsConsent);
+            record_skip(
+                log,
+                &record.id,
+                record.generation(),
+                DeliveryReason::NeedsConsent,
+            );
             outcomes.push((record.id.clone(), Outcome::NeedsConsent));
             continue;
         }
@@ -422,7 +429,12 @@ fn route_consented_inner(
                     Router::sends_now(&rule, alert, false)
                 });
             let outcome = if held {
-                record_skip(log, &record.id, DeliveryReason::QuietHours);
+                record_skip(
+                    log,
+                    &record.id,
+                    record.generation(),
+                    DeliveryReason::QuietHours,
+                );
                 Outcome::HeldByQuietHours
             } else {
                 Outcome::NothingWaiting
@@ -432,13 +444,25 @@ fn route_consented_inner(
         }
         let built = build_routed(record, kind, check, transport);
         match ready_once(&record.id, built) {
-            Some(sink) if consent_covers(record, sink.host()) => sinks.push((rule, sink)),
+            Some(sink) if consent_covers(record, sink.host()) => {
+                sinks.push((rule, sink, record.generation().to_string()))
+            }
             Some(_) => {
-                record_skip(log, &record.id, DeliveryReason::NeedsConsent);
+                record_skip(
+                    log,
+                    &record.id,
+                    record.generation(),
+                    DeliveryReason::NeedsConsent,
+                );
                 outcomes.push((record.id.clone(), Outcome::NeedsConsent));
             }
             None => {
-                record_skip(log, &record.id, DeliveryReason::NotReady);
+                record_skip(
+                    log,
+                    &record.id,
+                    record.generation(),
+                    DeliveryReason::NotReady,
+                );
                 outcomes.push((record.id.clone(), Outcome::NotReady));
             }
         }
@@ -449,7 +473,7 @@ fn route_consented_inner(
     let sinks = wrap_sinks(sinks, log);
     let report = route_sinks(router, &alerts, &sinks, check);
     log_errors(&report);
-    for (_, sink) in &sinks {
+    for (_, sink, generation) in &sinks {
         let tally = report.tally(sink.id());
         let error = report
             .errors
@@ -461,9 +485,12 @@ fn route_consented_inner(
             if !sink.was_called() {
                 continue;
             }
-            if let Some(record) = log.and_then(|log| log.last_for(sink.id())) {
+            if let Some(record) =
+                log.and_then(|log| log.last_alert_for_generation(sink.id(), generation))
+            {
+                let saved = outcome_of_record(&record);
                 let shown = if !sink.attempted() {
-                    Some(outcome_of_record(&record))
+                    (saved != Outcome::GoneDisabled).then_some(saved)
                 } else {
                     match current {
                         Some(
@@ -471,10 +498,23 @@ fn route_consented_inner(
                             | Outcome::HeldByQuietHours
                             | Outcome::RetryPending
                             | Outcome::Refused
-                            | Outcome::GoneDisabled,
+                            | Outcome::GoneDisabled
+                            | Outcome::ConnectionOrTimeout
+                            | Outcome::ServerError
+                            | Outcome::RetryExhausted
+                            | Outcome::Interrupted,
                         ) => current,
-                        _ => Some(outcome_of_record(&record)),
+                        _ => Some(saved),
                     }
+                };
+                // A result saved by an earlier check can describe a
+                // destination that is already gone. It must not switch the
+                // integration off again unless this check saw 404 or 410.
+                let shown = match shown {
+                    Some(Outcome::GoneDisabled) if current != Some(Outcome::GoneDisabled) => {
+                        current.or_else(|| (saved != Outcome::GoneDisabled).then_some(saved))
+                    }
+                    other => other,
                 };
                 if let Some(outcome) = shown {
                     outcomes.push((sink.id().to_string(), outcome));
@@ -572,7 +612,7 @@ fn send_test_inner(
         .ok_or(SinkError::Missing)?;
     let kind = SinkKind::of(record.kind).ok_or(SinkError::Refused)?;
     let sink = build_sink(record, kind, secrets, server_base, transport)?;
-    log_test(log, id, now, || {
+    log_test(log, id, record.generation(), now, || {
         sink.send_test(server_base, now)?;
         Ok(sink.host().to_string())
     })
@@ -619,17 +659,17 @@ fn send_test_consented_inner(
     if !consent_covers(record, sink.host()) {
         return Err(SinkError::NeedsConsent);
     }
-    log_test(log, id, now, || {
+    log_test(log, id, record.generation(), now, || {
         sink.send_test(check.server_base, now)?;
         Ok(sink.host().to_string())
     })
 }
 
-fn record_skip(log: Option<&DeliveryLog>, id: &str, reason: DeliveryReason) {
+fn record_skip(log: Option<&DeliveryLog>, id: &str, generation: &str, reason: DeliveryReason) {
     let Some(log) = log else {
         return;
     };
-    if let Some(last) = log.last_for(id) {
+    if let Some(last) = log.last_for_generation(id, generation) {
         if matches!(
             last.result,
             DeliveryResult::InFlight | DeliveryResult::RetryScheduled
@@ -638,7 +678,7 @@ fn record_skip(log: Option<&DeliveryLog>, id: &str, reason: DeliveryReason) {
             return;
         }
     }
-    if let Err(err) = log.record_skip(id, reason, Utc::now()) {
+    if let Err(err) = log.record_skip_for_generation(id, generation, reason, Utc::now()) {
         eprintln!("stardust: integration {id}: could not save skipped delivery: {err}");
     }
 }
@@ -646,13 +686,14 @@ fn record_skip(log: Option<&DeliveryLog>, id: &str, reason: DeliveryReason) {
 fn log_test<T>(
     log: Option<&DeliveryLog>,
     id: &str,
+    generation: &str,
     now: DateTime<Utc>,
     send: impl FnOnce() -> Result<T, SinkError>,
 ) -> Result<T, SinkError> {
     let Some(log) = log else {
         return send();
     };
-    let id = match log.begin_test(id, now) {
+    let id = match log.begin_test_for_generation(id, generation, now) {
         Ok(Begin::Send { id, .. }) => id,
         Ok(_) => return Err(SinkError::Deferred),
         Err(err) => {
@@ -703,7 +744,7 @@ fn load_sinks<'a>(
     secrets: &dyn SecretStore,
     server_base: &str,
     transport: &'a dyn Transport,
-) -> Vec<(SinkRule, WebhookSink<'a>)> {
+) -> Vec<(SinkRule, WebhookSink<'a>, String)> {
     records
         .iter()
         .filter(|record| record.enabled)
@@ -711,7 +752,7 @@ fn load_sinks<'a>(
             let kind = SinkKind::of(record.kind)?;
             let rule = SinkRule::for_record(record)?;
             let built = build_sink(record, kind, secrets, server_base, transport);
-            ready_once(&record.id, built).map(|sink| (rule, sink))
+            ready_once(&record.id, built).map(|sink| (rule, sink, record.generation().to_string()))
         })
         .collect()
 }
@@ -1120,7 +1161,7 @@ mod tests {
         use stardust_core::api::Severity;
         use stardust_core::consent::{Consent, CONSENT_VERSION};
         use stardust_core::delivery::Outcome;
-        use stardust_core::delivery_log::{DeliveryLog, DeliveryResult};
+        use stardust_core::delivery_log::{Begin, DeliveryLog, DeliveryResult};
         use stardust_core::i18n::Language;
         use stardust_core::integrations::{
             secret_account, IntegrationKind, IntegrationRecord, MemorySecretStore, SecretSlot,
@@ -1480,6 +1521,175 @@ mod tests {
             let saved = log.records();
             assert_eq!(saved.len(), 1);
             assert_eq!(saved[0].result, DeliveryResult::Delivered);
+        }
+
+        #[test]
+        fn clearing_gone_state_lets_the_repaired_destination_receive_alerts() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let items = [item("a", Severity::High)];
+            let log = DeliveryLog::in_memory();
+            let gone = Recorder::answering(404);
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &gone,
+                &log,
+            );
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::GoneDisabled)]);
+
+            log.clear_gone("ops").unwrap();
+
+            let repaired = Recorder::answering(200);
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &repaired,
+                &log,
+            );
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::Delivered)]);
+            assert_eq!(repaired.urls(), [SLACK]);
+        }
+
+        #[test]
+        fn a_saved_gone_result_does_not_disable_a_repaired_destination() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let log = DeliveryLog::in_memory();
+            let future = Utc::now() + chrono::Duration::days(1);
+            let old = match log
+                .begin_alert(
+                    "ops",
+                    "old-alert",
+                    Severity::High,
+                    future,
+                    Default::default(),
+                )
+                .unwrap()
+            {
+                Begin::Send { id, .. } => id,
+                other => panic!("the old alert should send: {other:?}"),
+            };
+            log.finish(
+                &old,
+                Err(SinkError::Rejected(410)),
+                future,
+                Default::default(),
+            )
+            .unwrap();
+            let repaired = Recorder::answering(200);
+
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &[item("new-alert", Severity::High)]),
+                &repaired,
+                &log,
+            );
+
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::Delivered)]);
+            assert_eq!(repaired.urls(), [SLACK]);
+        }
+
+        #[test]
+        fn a_test_result_does_not_hide_a_pending_alert_retry() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let items = [item("a", Severity::High)];
+            let log = DeliveryLog::in_memory();
+            let failing = Recorder::answering(500);
+            assert_eq!(
+                route_consented_logged(
+                    &mut Router::new(),
+                    &check(&records, &secrets, &items),
+                    &failing,
+                    &log,
+                ),
+                [("ops".to_string(), Outcome::RetryPending)]
+            );
+            let test = Recorder::answering(204);
+            assert!(send_test_consented_logged(
+                &check(&records, &secrets, &[]),
+                "ops",
+                Utc::now(),
+                &test,
+                &log,
+            )
+            .is_ok());
+
+            assert_eq!(
+                route_consented_logged(
+                    &mut Router::new(),
+                    &check(&records, &secrets, &items),
+                    &failing,
+                    &log,
+                ),
+                [("ops".to_string(), Outcome::RetryPending)]
+            );
+        }
+
+        #[test]
+        fn an_exhausted_alert_is_not_shown_as_a_destination_refusal() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let items = [item("a", Severity::High)];
+            let log = DeliveryLog::in_memory();
+            let now = Utc::now();
+            let failing = Recorder::answering(500);
+            assert_eq!(
+                route_consented_logged(
+                    &mut Router::new(),
+                    &check(&records, &secrets, &items),
+                    &failing,
+                    &log,
+                ),
+                [("ops".to_string(), Outcome::RetryPending)]
+            );
+
+            for attempt in 2..=5 {
+                let at = now + chrono::Duration::days(attempt);
+                let Begin::Send { id, .. } = log
+                    .begin_alert_for_generation(
+                        "ops",
+                        records[0].generation(),
+                        "a",
+                        Severity::High,
+                        at,
+                        Default::default(),
+                    )
+                    .unwrap()
+                else {
+                    panic!("attempt {attempt} should send");
+                };
+                log.finish(&id, Err(SinkError::Busy(500)), at, Default::default())
+                    .unwrap();
+            }
+            let transport = Recorder::answering(200);
+
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &transport,
+                &log,
+            );
+
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::RetryExhausted)]);
+            assert!(transport.urls().is_empty());
         }
 
         #[test]

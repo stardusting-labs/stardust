@@ -13,6 +13,14 @@ pub enum Outcome {
     Delivered,
     /// Busy or unreachable. A later check tries the alert again.
     RetryPending,
+    /// The connection failed before the destination answered.
+    ConnectionOrTimeout,
+    /// The destination answered with a server error.
+    ServerError,
+    /// The delivery used all its retry attempts.
+    RetryExhausted,
+    /// Stardust stopped while this delivery was in progress.
+    Interrupted,
     /// The destination would not take it.
     Refused,
     /// 404 or 410. The integration was switched off.
@@ -37,6 +45,10 @@ impl Outcome {
             match self {
                 Self::Delivered => Msg::OutcomeDelivered,
                 Self::RetryPending => Msg::OutcomeRetryPending,
+                Self::ConnectionOrTimeout => Msg::OutcomeConnectionOrTimeout,
+                Self::ServerError => Msg::OutcomeServerError,
+                Self::RetryExhausted => Msg::OutcomeRetryExhausted,
+                Self::Interrupted => Msg::OutcomeInterrupted,
                 Self::Refused => Msg::OutcomeRefused,
                 Self::GoneDisabled => Msg::OutcomeGoneDisabled,
                 Self::RateLimited => Msg::OutcomeRateLimited,
@@ -68,9 +80,9 @@ impl Outcome {
     fn urgency(self) -> u8 {
         match self {
             Self::GoneDisabled => 9,
-            Self::Refused => 8,
+            Self::Refused | Self::RetryExhausted => 8,
             Self::NeedsConsent => 7,
-            Self::NotReady => 6,
+            Self::ConnectionOrTimeout | Self::ServerError | Self::Interrupted | Self::NotReady => 6,
             Self::RetryPending => 5,
             Self::TestFailed => 4,
             Self::RateLimited => 3,
@@ -135,6 +147,10 @@ pub fn outcome_of_record(record: &DeliveryRecord) -> Outcome {
             DeliveryResult::Failed | DeliveryResult::Refused | DeliveryResult::Skipped => {
                 match record.reason {
                     Some(DeliveryReason::Gone) => Outcome::GoneDisabled,
+                    Some(DeliveryReason::ConnectionOrTimeout) => Outcome::ConnectionOrTimeout,
+                    Some(DeliveryReason::Server) => Outcome::ServerError,
+                    Some(DeliveryReason::RetryExhausted) => Outcome::RetryExhausted,
+                    Some(DeliveryReason::Interrupted) => Outcome::Interrupted,
                     Some(DeliveryReason::NeedsConsent) => Outcome::NeedsConsent,
                     Some(DeliveryReason::NotReady) => Outcome::NotReady,
                     Some(DeliveryReason::QuietHours | DeliveryReason::DoNotDisturb) => {
@@ -215,11 +231,15 @@ impl DeliveryBoard {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_gone_for_good, outcome_of, outcome_of_test, DeliveryBoard, Outcome};
+    use super::{
+        is_gone_for_good, outcome_of, outcome_of_record, outcome_of_test, DeliveryBoard, Outcome,
+    };
     use crate::copy::find_disallowed_copy;
+    use crate::delivery_log::{DeliveryKind, DeliveryReason, DeliveryRecord, DeliveryResult};
     use crate::i18n::Language;
     use crate::route::Tally;
     use crate::sink::SinkError;
+    use chrono::Utc;
 
     fn tally(delivered: u32, held: u32, limited: u32, failed: u32) -> Tally {
         Tally {
@@ -297,6 +317,35 @@ mod tests {
     }
 
     #[test]
+    fn finished_alert_failures_keep_their_reason_in_the_outcome() {
+        let cases = [
+            (
+                DeliveryReason::ConnectionOrTimeout,
+                Outcome::ConnectionOrTimeout,
+            ),
+            (DeliveryReason::Server, Outcome::ServerError),
+            (DeliveryReason::RetryExhausted, Outcome::RetryExhausted),
+            (DeliveryReason::Interrupted, Outcome::Interrupted),
+        ];
+        for (reason, expected) in cases {
+            let record = DeliveryRecord {
+                id: "delivery".to_string(),
+                destination_id: "ops".to_string(),
+                destination_generation: String::new(),
+                kind: DeliveryKind::Alert,
+                attempt: 5,
+                result: DeliveryResult::Failed,
+                reason: Some(reason),
+                at: Utc::now(),
+                next_attempt_at: None,
+                status: None,
+                severity: None,
+            };
+            assert_eq!(outcome_of_record(&record), expected, "{reason:?}");
+        }
+    }
+
+    #[test]
     fn test_sends_report_their_own_result() {
         assert_eq!(
             outcome_of_test(&Ok("hooks.example".to_string())),
@@ -368,6 +417,10 @@ mod tests {
         for outcome in [
             Outcome::Delivered,
             Outcome::RetryPending,
+            Outcome::ConnectionOrTimeout,
+            Outcome::ServerError,
+            Outcome::RetryExhausted,
+            Outcome::Interrupted,
             Outcome::Refused,
             Outcome::GoneDisabled,
             Outcome::RateLimited,

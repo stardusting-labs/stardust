@@ -107,7 +107,7 @@ pub fn apply(path: &Path, action: IntegrationAction) -> Result<(), String> {
         IntegrationAction::Connect { id } => connect(&config, &secrets, &id)?,
         IntegrationAction::Key { id, key } => {
             let key = from_stdin_if_dash(key, "routing key")?;
-            save_routing_key(&config, &secrets, &id, &key)?;
+            save_routing_key_for(path, &mut config, &secrets, &id, &key)?;
             println!("saved routing key for {id}");
         }
         IntegrationAction::Route { id, update } => {
@@ -347,6 +347,16 @@ fn set_enabled(path: &Path, config: &mut Config, id: &str, enabled: bool) -> Res
         .set_integration_enabled(id, enabled)
         .map_err(|err| err.to_string())?;
     save_config(path, config).map_err(|err| err.to_string())?;
+    if enabled {
+        match DeliveryLog::open(DeliveryLog::next_to_config(path)) {
+            Ok(log) => {
+                if let Err(err) = log.clear_gone(id) {
+                    eprintln!("stardust: could not clear delivery history: {err}");
+                }
+            }
+            Err(err) => eprintln!("stardust: could not open delivery log: {err}"),
+        }
+    }
     let state = if enabled { "on" } else { "off" };
     println!("{id} {state}");
     Ok(())
@@ -399,6 +409,9 @@ pub(crate) fn save_url(
             config
                 .set_integration_host(id, &checked.host)
                 .map_err(|err| err.to_string())?;
+            config
+                .rotate_integration_destination(id)
+                .map_err(|err| err.to_string())?;
             if routing {
                 note = routing_note(kind, &checked);
             }
@@ -410,6 +423,9 @@ pub(crate) fn save_url(
             config
                 .set_integration_endpoint(id, &checked.url)
                 .map_err(|_| "the endpoint must be an https URL".to_string())?;
+            config
+                .rotate_integration_destination(id)
+                .map_err(|err| err.to_string())?;
         }
         IntegrationKind::SlackMcp => {
             return Err("Slack MCP uses its hosted endpoint".to_string());
@@ -432,6 +448,9 @@ pub(crate) fn save_url(
                 .map_err(|_| "could not store the destination".to_string())?;
             config
                 .set_integration_host(id, &checked.host)
+                .map_err(|err| err.to_string())?;
+            config
+                .rotate_integration_destination(id)
                 .map_err(|err| err.to_string())?;
             return Ok(SavedUrl {
                 host: checked.host,
@@ -459,7 +478,7 @@ fn routing_note(kind: IntegrationKind, checked: &CheckedUrl) -> Option<&'static 
 }
 
 fn save_routing_key(
-    config: &Config,
+    config: &mut Config,
     secrets: &dyn SecretStore,
     id: &str,
     key: &str,
@@ -471,7 +490,21 @@ fn save_routing_key(
         .map_err(|_| "a PagerDuty routing key is 32 letters and digits".to_string())?;
     secrets
         .put(&secret_account(id, SecretSlot::RoutingKey), key.expose())
-        .map_err(|_| "could not store the routing key".to_string())
+        .map_err(|_| "could not store the routing key".to_string())?;
+    config
+        .rotate_integration_destination(id)
+        .map_err(|err| err.to_string())
+}
+
+fn save_routing_key_for(
+    path: &Path,
+    config: &mut Config,
+    secrets: &dyn SecretStore,
+    id: &str,
+    key: &str,
+) -> Result<(), String> {
+    save_routing_key(config, secrets, id, key)?;
+    save_config(path, config).map_err(|err| err.to_string())
 }
 
 /// Change the routing rules of a sink integration. Returns the rules now in
@@ -626,12 +659,17 @@ fn initial_timezone() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{remove, save_routing_key, save_url, set_route};
+    use super::{remove, save_routing_key, save_routing_key_for, save_url, set_enabled, set_route};
+    use chrono::Utc;
     use stardust_core::api::Severity;
-    use stardust_core::config::{Config, Feature, FieldUpdate, RoutingUpdate};
+    use stardust_core::config::{
+        load_config, save_config, Config, Feature, FieldUpdate, RoutingUpdate,
+    };
+    use stardust_core::delivery_log::{Begin, DeliveryLog, RetryPolicy};
     use stardust_core::integrations::{
         secret_account, IntegrationKind, MemorySecretStore, SecretError, SecretSlot, SecretStore,
     };
+    use stardust_core::sink::SinkError;
 
     const DISCORD: &str = "https://discord.com/api/webhooks/123456/example-token_1";
     const TEAMS_WORKFLOW: &str = "https://prod-00.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?api-version=2016-06-01&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=example";
@@ -697,16 +735,43 @@ mod tests {
             None
         )
         .is_err());
-        save_routing_key(&config, &secrets, "pd", ROUTING_KEY).unwrap();
+        let before_key = config.integrations()[0].generation().to_string();
+        save_routing_key(&mut config, &secrets, "pd", ROUTING_KEY).unwrap();
         assert_eq!(
             stored(&secrets, "pd", SecretSlot::RoutingKey).as_deref(),
             Some(ROUTING_KEY)
         );
-        let short = save_routing_key(&config, &secrets, "pd", "short-key").unwrap_err();
+        assert_ne!(config.integrations()[0].generation(), before_key);
+        let short = save_routing_key(&mut config, &secrets, "pd", "short-key").unwrap_err();
         assert!(!short.contains("short-key"), "{short}");
-        let slack = config_with(IntegrationKind::SlackIncoming, "ops");
-        assert!(save_routing_key(&slack, &secrets, "ops", ROUTING_KEY).is_err());
+        let mut slack = config_with(IntegrationKind::SlackIncoming, "ops");
+        assert!(save_routing_key(&mut slack, &secrets, "ops", ROUTING_KEY).is_err());
         assert!(!config.to_json().unwrap().contains(ROUTING_KEY));
+    }
+
+    #[test]
+    fn a_routing_key_change_saves_its_new_receipt_generation() {
+        let dir = std::env::temp_dir().join(format!(
+            "stardust-key-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut config = config_with(IntegrationKind::PagerDuty, "pd");
+        save_config(&path, &config).unwrap();
+        let before = config.integrations()[0].generation().to_string();
+        let secrets = MemorySecretStore::new();
+
+        save_routing_key_for(&path, &mut config, &secrets, "pd", ROUTING_KEY).unwrap();
+
+        let loaded = load_config(&path).unwrap().unwrap();
+        assert_ne!(loaded.integrations()[0].generation(), before);
+        assert_eq!(
+            loaded.integrations()[0].generation(),
+            config.integrations()[0].generation()
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -740,6 +805,67 @@ mod tests {
         let mut json = config_with(IntegrationKind::GenericJson, "json");
         json.set_feature(Feature::Routing, true);
         assert!(save_url(&mut json, &secrets, "json", TEAMS_WORKFLOW, None).is_err());
+    }
+
+    #[test]
+    fn saving_a_new_destination_changes_the_receipt_generation() {
+        let mut config = config_with(IntegrationKind::SlackIncoming, "ops");
+        let secrets = MemorySecretStore::new();
+        assert_eq!(config.integrations()[0].generation(), "");
+        save_url(
+            &mut config,
+            &secrets,
+            "ops",
+            "https://hooks.slack.com/services/T/B/one",
+            None,
+        )
+        .unwrap();
+        let first = config.integrations()[0].generation().to_string();
+        assert!(!first.is_empty());
+        save_url(
+            &mut config,
+            &secrets,
+            "ops",
+            "https://hooks.slack.com/services/T/B/two",
+            None,
+        )
+        .unwrap();
+        assert_ne!(config.integrations()[0].generation(), first);
+    }
+
+    #[test]
+    fn enabling_an_integration_clears_its_saved_gone_result() {
+        let dir = std::env::temp_dir().join(format!(
+            "stardust-enable-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut config = config_with(IntegrationKind::PagerDuty, "pd");
+        save_config(&path, &config).unwrap();
+        let generation = config.integrations()[0].generation().to_string();
+        let log = DeliveryLog::open(DeliveryLog::next_to_config(&path)).unwrap();
+        let Begin::Send { id, .. } = log
+            .begin_test_for_generation("pd", &generation, Utc::now())
+            .unwrap()
+        else {
+            panic!("the test should send");
+        };
+        log.finish(
+            &id,
+            Err(SinkError::Rejected(404)),
+            Utc::now(),
+            RetryPolicy::once(),
+        )
+        .unwrap();
+        assert!(log.last_for("pd").is_some());
+
+        set_enabled(&path, &mut config, "pd", true).unwrap();
+
+        let reopened = DeliveryLog::open(DeliveryLog::next_to_config(&path)).unwrap();
+        assert!(reopened.last_for("pd").is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
