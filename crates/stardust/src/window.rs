@@ -39,7 +39,7 @@ use stardust_core::signin_window::{
     opens_at_launch, LaunchWindow, SessionRead, SignInAction, SignInLine, SignInLineKind,
     SignInModel, Tick,
 };
-use stardust_core::text::test_send_target;
+use stardust_core::text::{session_expiry_summary, test_send_target};
 use std::cell::RefCell;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -372,9 +372,19 @@ impl PopupApp {
             .map(SessionModel::is_signed_in)
             .unwrap_or(self.signed_in);
         let sign_in = sign_in_stage_for(session.as_ref(), &self.session.live.phase());
+        let language = config.effective_language();
+        let session_expiry = signed_in.then(|| {
+            session_expiry_summary(
+                session.as_ref().and_then(SessionModel::expires_at),
+                now,
+                config.schedule().timezone(),
+                language,
+            )
+        });
         SettingsView {
             signed_in,
             sign_in,
+            session_expiry,
             interval_minutes: config.schedule().interval_minutes(),
             start_at_login: self.start_at_login,
             start_at_login_available: crate::autostart::available(),
@@ -386,7 +396,7 @@ impl PopupApp {
                 panel_view(
                     config.integrations(),
                     &self.session.live.delivery(),
-                    config.effective_language(),
+                    language,
                 )
             }),
         }

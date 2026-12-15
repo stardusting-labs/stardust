@@ -8,8 +8,8 @@ use stardust_core::i18n::{every, interval_label, tr, Language, Msg};
 use stardust_core::pet::{tray_edge_px, ObservedCheck, PetScale, PetSkin, TrayGlyph};
 use stardust_core::schedule::QUICK_PICK_MINUTES;
 use stardust_core::text::{
-    menu_text_in, with_connect_status_in, with_connection_note_in, with_delivery_panel_in,
-    MenuText, TrayAccount,
+    menu_text_in, session_expiry_summary, with_connect_status_in, with_connection_note_in,
+    with_delivery_panel_in, MenuText, TrayAccount,
 };
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -34,9 +34,22 @@ pub fn tray_text(config: &Config, live: &LivePet, language: Language) -> MenuTex
     if !features.sign_in_on_timer() {
         return text;
     }
+    let now = Utc::now();
+    let expires_at = if features.launch_sign_in_window {
+        live.session_at(now)
+            .and_then(|session| session.expires_at())
+    } else {
+        live.session().and_then(|session| session.expires_at())
+    };
+    text.session_expiry = Some(session_expiry_summary(
+        expires_at,
+        now,
+        config.schedule().timezone(),
+        language,
+    ));
     let phase = live.phase();
     let known = if features.launch_sign_in_window {
-        let known = live.signed_in_at(Utc::now());
+        let known = live.signed_in_at(now);
         text.account = tray_account(live.demo(), known);
         known
     } else {
@@ -135,6 +148,9 @@ fn build_menu(text: &MenuText, language: Language) -> Result<Menu, String> {
     }
     if let Some(status) = &text.status {
         append_item(&menu, "connect-status", status, false)?;
+    }
+    if let Some(session_expiry) = &text.session_expiry {
+        append_item(&menu, "session-expiry", session_expiry, false)?;
     }
     append_separator(&menu)?;
     append_item(&menu, "next", &text.next_check, false)?;
@@ -256,6 +272,10 @@ mod tests {
         let text = tray_text(&config, &live, ENGLISH);
         assert_eq!(text.account, TrayAccount::SignOut);
         assert_eq!(text.status.as_deref(), Some("ORBIT: Connected"));
+        assert_eq!(
+            text.session_expiry.as_deref(),
+            Some("Sessions last 5 min. Sign in again after they end.")
+        );
     }
 
     #[test]
@@ -268,15 +288,25 @@ mod tests {
             item_count: 0,
             high_severity: false,
         });
-        live.note_session(Some(Utc::now() + TimeDelta::seconds(120)));
+        let expires = Utc::now() + TimeDelta::seconds(120);
+        live.note_session(Some(expires));
+        let text = tray_text(&config, &live, ENGLISH);
+        assert_eq!(text.account, TrayAccount::SignOut);
         assert_eq!(
-            tray_text(&config, &live, ENGLISH).account,
-            TrayAccount::SignOut
+            text.session_expiry,
+            Some(format!(
+                "Session ends {}. 5 min max. Sign in again after.",
+                expires.format("%H:%M")
+            ))
         );
         live.note_session(Some(Utc::now() - TimeDelta::seconds(1)));
         let text = tray_text(&config, &live, ENGLISH);
         assert_eq!(text.account, TrayAccount::SignIn);
         assert_eq!(text.status.as_deref(), Some("ORBIT: Signed out"));
+        assert_eq!(
+            text.session_expiry.as_deref(),
+            Some("Sessions last 5 min. Sign in again after they end.")
+        );
     }
 
     #[test]
