@@ -72,6 +72,22 @@ impl IntegrationKind {
         !matches!(self, Self::OrbitMcp | Self::SlackMcp)
     }
 
+    pub fn secret_slots(self) -> &'static [SecretSlot] {
+        match self {
+            Self::SlackIncoming | Self::TeamsIncoming | Self::GenericJson => {
+                &[SecretSlot::Url, SecretSlot::SigningSecret]
+            }
+            Self::OrbitMcp => &[SecretSlot::AccessToken],
+            Self::SlackMcp => &[
+                SecretSlot::AccessToken,
+                SecretSlot::RefreshToken,
+                SecretSlot::PkceVerifier,
+            ],
+            Self::DiscordWebhook => &[SecretSlot::Url],
+            Self::PagerDuty => &[SecretSlot::Url, SecretSlot::RoutingKey],
+        }
+    }
+
     /// The name people know this kind by, from the catalog.
     pub fn label(self) -> &'static str {
         catalog()
@@ -334,6 +350,25 @@ mod tests {
             secret_account("pd", SecretSlot::RoutingKey),
             "integration/pd/routing-key"
         );
+    }
+
+    #[test]
+    fn each_kind_names_the_keychain_items_that_removal_must_delete() {
+        use SecretSlot::*;
+        for (kind, slots) in [
+            (IntegrationKind::SlackIncoming, &[Url, SigningSecret][..]),
+            (IntegrationKind::TeamsIncoming, &[Url, SigningSecret][..]),
+            (IntegrationKind::GenericJson, &[Url, SigningSecret][..]),
+            (IntegrationKind::OrbitMcp, &[AccessToken][..]),
+            (
+                IntegrationKind::SlackMcp,
+                &[AccessToken, RefreshToken, PkceVerifier][..],
+            ),
+            (IntegrationKind::DiscordWebhook, &[Url][..]),
+            (IntegrationKind::PagerDuty, &[Url, RoutingKey][..]),
+        ] {
+            assert_eq!(kind.secret_slots(), slots, "{kind:?}");
+        }
     }
 
     #[test]
