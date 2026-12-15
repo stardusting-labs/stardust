@@ -13,12 +13,15 @@ use crate::deliver::{port_of, resolve_checked, PinnedAddrs, ResolveError};
 use chrono::{DateTime, Utc};
 use stardust_core::api::AlertItem;
 use stardust_core::consent::has_valid_consent;
-use stardust_core::delivery::{outcome_of, Outcome};
+use stardust_core::delivery::{outcome_of, outcome_of_record, Outcome};
+use stardust_core::delivery_log::{
+    Begin, DeliveryLog, DeliveryReason, DeliveryResult, JournalSink, RetryPolicy,
+};
 use stardust_core::i18n::{tr, Language, Msg};
 use stardust_core::integrations::{secret_account, IntegrationRecord, SecretSlot, SecretStore};
 use stardust_core::outbound::CheckedUrl;
 use stardust_core::policy::{Presentation, Summary};
-use stardust_core::route::{Route, RouteContext, Router, SinkRule};
+use stardust_core::route::{Route, RouteContext, RouteReport, Router, SinkRule};
 use stardust_core::sink::{Alert, Sink, SinkError, SinkKind, Transport, WebhookSink};
 use std::cell::{Cell, RefCell};
 use std::sync::Mutex;
@@ -211,10 +214,127 @@ pub fn route_local(
     }
 }
 
+enum MaybeJournal<'a> {
+    Plain(WebhookSink<'a>),
+    Journal(JournalSink<'a>),
+}
+
+impl MaybeJournal<'_> {
+    fn id(&self) -> &str {
+        match self {
+            Self::Plain(sink) => sink.id(),
+            Self::Journal(sink) => sink.id(),
+        }
+    }
+
+    fn host(&self) -> &str {
+        match self {
+            Self::Plain(sink) => sink.host(),
+            Self::Journal(sink) => sink.host(),
+        }
+    }
+
+    fn is_journaled(&self) -> bool {
+        matches!(self, Self::Journal(_))
+    }
+
+    fn was_called(&self) -> bool {
+        match self {
+            Self::Plain(_) => false,
+            Self::Journal(sink) => sink.was_called(),
+        }
+    }
+
+    fn attempted(&self) -> bool {
+        match self {
+            Self::Plain(_) => false,
+            Self::Journal(sink) => sink.attempted(),
+        }
+    }
+}
+
+impl Sink for MaybeJournal<'_> {
+    fn deliver(&self, alert: &Alert) -> Result<(), SinkError> {
+        match self {
+            Self::Plain(sink) => sink.deliver(alert),
+            Self::Journal(sink) => sink.deliver(alert),
+        }
+    }
+}
+
+fn wrap_sinks<'a>(
+    sinks: Vec<(SinkRule, WebhookSink<'a>, String)>,
+    log: Option<&DeliveryLog>,
+) -> Vec<(SinkRule, MaybeJournal<'a>, String)> {
+    let now = Utc::now();
+    sinks
+        .into_iter()
+        .map(|(rule, sink, generation)| {
+            let sink = match log {
+                Some(log) => {
+                    MaybeJournal::Journal(JournalSink::with_generation(sink, &generation, log, now))
+                }
+                None => MaybeJournal::Plain(sink),
+            };
+            (rule, sink, generation)
+        })
+        .collect()
+}
+
+fn route_sinks(
+    router: &mut Router,
+    alerts: &[Alert],
+    sinks: &[(SinkRule, MaybeJournal<'_>, String)],
+    check: &CheckRouting<'_>,
+) -> RouteReport {
+    let routes: Vec<Route<'_>> = sinks
+        .iter()
+        .map(|(rule, sink, _)| Route {
+            id: sink.id(),
+            rule: *rule,
+            sink,
+        })
+        .collect();
+    let context = RouteContext {
+        quiet: check.quiet,
+        dnd: false,
+        now: check.now,
+        post_until: Instant::now() + POST_BUDGET,
+    };
+    router.route(alerts, &routes, &context)
+}
+
+fn log_errors(report: &RouteReport) {
+    for (id, err) in &report.errors {
+        if !matches!(err, SinkError::Deferred) {
+            eprintln!("stardust: integration {id}: {err}");
+        }
+    }
+}
+
 /// Post one check's new alerts to every enabled sink integration. Only the
 /// sinks with something to send now, not just to hold for quiet hours or
 /// filter out, read their destination from the keychain.
+#[cfg(test)]
 pub fn route_remote(router: &mut Router, check: &CheckRouting<'_>, transport: &dyn Transport) {
+    route_remote_inner(router, check, transport, None);
+}
+
+pub fn route_remote_logged(
+    router: &mut Router,
+    check: &CheckRouting<'_>,
+    transport: &dyn Transport,
+    log: &DeliveryLog,
+) {
+    route_remote_inner(router, check, transport, Some(log));
+}
+
+fn route_remote_inner(
+    router: &mut Router,
+    check: &CheckRouting<'_>,
+    transport: &dyn Transport,
+    log: Option<&DeliveryLog>,
+) {
     let alerts = check.alerts();
     let wanted: Vec<IntegrationRecord> = check
         .records
@@ -233,25 +353,13 @@ pub fn route_remote(router: &mut Router, check: &CheckRouting<'_>, transport: &d
     if sinks.is_empty() {
         return;
     }
-    let routes: Vec<Route<'_>> = sinks
-        .iter()
-        .map(|(rule, sink)| Route {
-            id: sink.id(),
-            rule: *rule,
-            sink,
-        })
-        .collect();
-    let context = RouteContext {
-        quiet: check.quiet,
-        dnd: false,
-        now: check.now,
-        post_until: Instant::now() + POST_BUDGET,
-    };
-    let report = router.route(&alerts, &routes, &context);
-    for (id, err) in &report.errors {
-        eprintln!("stardust: integration {id}: {err}");
-    }
-    for (_, sink) in &sinks {
+    let sinks = wrap_sinks(sinks, log);
+    let report = route_sinks(router, &alerts, &sinks, check);
+    log_errors(&report);
+    for (_, sink, _) in &sinks {
+        if sink.is_journaled() && !sink.attempted() {
+            continue;
+        }
         let delivered = report.tally(sink.id()).delivered;
         if delivered > 0 {
             eprintln!(
@@ -268,19 +376,44 @@ pub fn route_remote(router: &mut Router, check: &CheckRouting<'_>, transport: &d
 /// before any keychain read, and MCP integrations are never routed. Returns
 /// what the panel and the tray should show for each integration: only what
 /// happened in this check, so one with nothing to report keeps its last line.
+#[cfg(test)]
 pub fn route_consented(
     router: &mut Router,
     check: &CheckRouting<'_>,
     transport: &dyn Transport,
 ) -> Vec<(String, Outcome)> {
+    route_consented_inner(router, check, transport, None)
+}
+
+pub fn route_consented_logged(
+    router: &mut Router,
+    check: &CheckRouting<'_>,
+    transport: &dyn Transport,
+    log: &DeliveryLog,
+) -> Vec<(String, Outcome)> {
+    route_consented_inner(router, check, transport, Some(log))
+}
+
+fn route_consented_inner(
+    router: &mut Router,
+    check: &CheckRouting<'_>,
+    transport: &dyn Transport,
+    log: Option<&DeliveryLog>,
+) -> Vec<(String, Outcome)> {
     let alerts = check.alerts();
     let mut outcomes = Vec::new();
-    let mut sinks: Vec<(SinkRule, WebhookSink<'_>)> = Vec::new();
+    let mut sinks: Vec<(SinkRule, WebhookSink<'_>, String)> = Vec::new();
     for record in check.records.iter().filter(|record| record.enabled) {
         let Some(kind) = SinkKind::with_panel(record.kind) else {
             continue;
         };
         if !has_valid_consent(record) {
+            record_skip(
+                log,
+                &record.id,
+                record.generation(),
+                DeliveryReason::NeedsConsent,
+            );
             outcomes.push((record.id.clone(), Outcome::NeedsConsent));
             continue;
         }
@@ -296,6 +429,12 @@ pub fn route_consented(
                     Router::sends_now(&rule, alert, false)
                 });
             let outcome = if held {
+                record_skip(
+                    log,
+                    &record.id,
+                    record.generation(),
+                    DeliveryReason::QuietHours,
+                );
                 Outcome::HeldByQuietHours
             } else {
                 Outcome::NothingWaiting
@@ -305,35 +444,85 @@ pub fn route_consented(
         }
         let built = build_routed(record, kind, check, transport);
         match ready_once(&record.id, built) {
-            Some(sink) if consent_covers(record, sink.host()) => sinks.push((rule, sink)),
-            Some(_) => outcomes.push((record.id.clone(), Outcome::NeedsConsent)),
-            None => outcomes.push((record.id.clone(), Outcome::NotReady)),
+            Some(sink) if consent_covers(record, sink.host()) => {
+                sinks.push((rule, sink, record.generation().to_string()))
+            }
+            Some(_) => {
+                record_skip(
+                    log,
+                    &record.id,
+                    record.generation(),
+                    DeliveryReason::NeedsConsent,
+                );
+                outcomes.push((record.id.clone(), Outcome::NeedsConsent));
+            }
+            None => {
+                record_skip(
+                    log,
+                    &record.id,
+                    record.generation(),
+                    DeliveryReason::NotReady,
+                );
+                outcomes.push((record.id.clone(), Outcome::NotReady));
+            }
         }
     }
     if sinks.is_empty() {
         return outcomes;
     }
-    let routes: Vec<Route<'_>> = sinks
-        .iter()
-        .map(|(rule, sink)| Route {
-            id: sink.id(),
-            rule: *rule,
-            sink,
-        })
-        .collect();
-    let context = RouteContext {
-        quiet: check.quiet,
-        dnd: false,
-        now: check.now,
-        post_until: Instant::now() + POST_BUDGET,
-    };
-    let report = router.route(&alerts, &routes, &context);
-    for (id, err) in &report.errors {
-        eprintln!("stardust: integration {id}: {err}");
-    }
-    for (_, sink) in &sinks {
+    let sinks = wrap_sinks(sinks, log);
+    let report = route_sinks(router, &alerts, &sinks, check);
+    log_errors(&report);
+    for (_, sink, generation) in &sinks {
         let tally = report.tally(sink.id());
-        if tally.delivered > 0 {
+        let error = report
+            .errors
+            .iter()
+            .find(|(id, _)| id == sink.id())
+            .map(|(_, err)| err);
+        let current = outcome_of(tally, error);
+        if sink.is_journaled() {
+            if !sink.was_called() {
+                continue;
+            }
+            if let Some(record) =
+                log.and_then(|log| log.last_alert_for_generation(sink.id(), generation))
+            {
+                let saved = outcome_of_record(&record);
+                let shown = if !sink.attempted() {
+                    (saved != Outcome::GoneDisabled).then_some(saved)
+                } else {
+                    match current {
+                        Some(
+                            Outcome::RateLimited
+                            | Outcome::HeldByQuietHours
+                            | Outcome::RetryPending
+                            | Outcome::Refused
+                            | Outcome::GoneDisabled
+                            | Outcome::ConnectionOrTimeout
+                            | Outcome::ServerError
+                            | Outcome::RetryExhausted
+                            | Outcome::Interrupted,
+                        ) => current,
+                        _ => Some(saved),
+                    }
+                };
+                // A result saved by an earlier check can describe a
+                // destination that is already gone. It must not switch the
+                // integration off again unless this check saw 404 or 410.
+                let shown = match shown {
+                    Some(Outcome::GoneDisabled) if current != Some(Outcome::GoneDisabled) => {
+                        current.or_else(|| (saved != Outcome::GoneDisabled).then_some(saved))
+                    }
+                    other => other,
+                };
+                if let Some(outcome) = shown {
+                    outcomes.push((sink.id().to_string(), outcome));
+                }
+                continue;
+            }
+        }
+        if (!sink.is_journaled() || sink.attempted()) && tally.delivered > 0 {
             eprintln!(
                 "stardust: sent {} alert(s) to {} ({})",
                 tally.delivered,
@@ -341,12 +530,7 @@ pub fn route_consented(
                 sink.host()
             );
         }
-        let error = report
-            .errors
-            .iter()
-            .find(|(id, _)| id == sink.id())
-            .map(|(_, err)| err);
-        if let Some(outcome) = outcome_of(tally, error) {
+        if let Some(outcome) = current {
             outcomes.push((sink.id().to_string(), outcome));
         }
     }
@@ -398,14 +582,40 @@ pub fn send_test(
     now: DateTime<Utc>,
     transport: &dyn Transport,
 ) -> Result<String, SinkError> {
+    send_test_inner(records, secrets, id, server_base, now, transport, None)
+}
+
+pub fn send_test_logged(
+    records: &[IntegrationRecord],
+    secrets: &dyn SecretStore,
+    id: &str,
+    server_base: &str,
+    now: DateTime<Utc>,
+    transport: &dyn Transport,
+    log: &DeliveryLog,
+) -> Result<String, SinkError> {
+    send_test_inner(records, secrets, id, server_base, now, transport, Some(log))
+}
+
+fn send_test_inner(
+    records: &[IntegrationRecord],
+    secrets: &dyn SecretStore,
+    id: &str,
+    server_base: &str,
+    now: DateTime<Utc>,
+    transport: &dyn Transport,
+    log: Option<&DeliveryLog>,
+) -> Result<String, SinkError> {
     let record = records
         .iter()
         .find(|record| record.id == id)
         .ok_or(SinkError::Missing)?;
     let kind = SinkKind::of(record.kind).ok_or(SinkError::Refused)?;
     let sink = build_sink(record, kind, secrets, server_base, transport)?;
-    sink.send_test(server_base, now)?;
-    Ok(sink.host().to_string())
+    log_test(log, id, record.generation(), now, || {
+        sink.send_test(server_base, now)?;
+        Ok(sink.host().to_string())
+    })
 }
 
 /// [`send_test`] with the integrations panel on: the JSON webhook can be
@@ -415,6 +625,26 @@ pub fn send_test_consented(
     id: &str,
     now: DateTime<Utc>,
     transport: &dyn Transport,
+) -> Result<String, SinkError> {
+    send_test_consented_inner(check, id, now, transport, None)
+}
+
+pub fn send_test_consented_logged(
+    check: &CheckRouting<'_>,
+    id: &str,
+    now: DateTime<Utc>,
+    transport: &dyn Transport,
+    log: &DeliveryLog,
+) -> Result<String, SinkError> {
+    send_test_consented_inner(check, id, now, transport, Some(log))
+}
+
+fn send_test_consented_inner(
+    check: &CheckRouting<'_>,
+    id: &str,
+    now: DateTime<Utc>,
+    transport: &dyn Transport,
+    log: Option<&DeliveryLog>,
 ) -> Result<String, SinkError> {
     let record = check
         .records
@@ -429,8 +659,57 @@ pub fn send_test_consented(
     if !consent_covers(record, sink.host()) {
         return Err(SinkError::NeedsConsent);
     }
-    sink.send_test(check.server_base, now)?;
-    Ok(sink.host().to_string())
+    log_test(log, id, record.generation(), now, || {
+        sink.send_test(check.server_base, now)?;
+        Ok(sink.host().to_string())
+    })
+}
+
+fn record_skip(log: Option<&DeliveryLog>, id: &str, generation: &str, reason: DeliveryReason) {
+    let Some(log) = log else {
+        return;
+    };
+    if let Some(last) = log.last_for_generation(id, generation) {
+        if matches!(
+            last.result,
+            DeliveryResult::InFlight | DeliveryResult::RetryScheduled
+        ) || (last.result == DeliveryResult::Skipped && last.reason == Some(reason))
+        {
+            return;
+        }
+    }
+    if let Err(err) = log.record_skip_for_generation(id, generation, reason, Utc::now()) {
+        eprintln!("stardust: integration {id}: could not save skipped delivery: {err}");
+    }
+}
+
+fn log_test<T>(
+    log: Option<&DeliveryLog>,
+    id: &str,
+    generation: &str,
+    now: DateTime<Utc>,
+    send: impl FnOnce() -> Result<T, SinkError>,
+) -> Result<T, SinkError> {
+    let Some(log) = log else {
+        return send();
+    };
+    let id = match log.begin_test_for_generation(id, generation, now) {
+        Ok(Begin::Send { id, .. }) => id,
+        Ok(_) => return Err(SinkError::Deferred),
+        Err(err) => {
+            eprintln!("stardust: integration {id}: could not record test: {err}");
+            return Err(SinkError::Refused);
+        }
+    };
+    let result = send();
+    let logged = match &result {
+        Ok(_) => Ok(()),
+        Err(err) => Err(err.clone()),
+    };
+    if let Err(err) = log.finish(&id, logged, Utc::now(), RetryPolicy::once()) {
+        eprintln!("stardust: integration {id}: could not save test result: {err}");
+    }
+    result
 }
 
 /// The bubble that reports a "Send test" result.
@@ -465,7 +744,7 @@ fn load_sinks<'a>(
     secrets: &dyn SecretStore,
     server_base: &str,
     transport: &'a dyn Transport,
-) -> Vec<(SinkRule, WebhookSink<'a>)> {
+) -> Vec<(SinkRule, WebhookSink<'a>, String)> {
     records
         .iter()
         .filter(|record| record.enabled)
@@ -473,7 +752,7 @@ fn load_sinks<'a>(
             let kind = SinkKind::of(record.kind)?;
             let rule = SinkRule::for_record(record)?;
             let built = build_sink(record, kind, secrets, server_base, transport);
-            ready_once(&record.id, built).map(|sink| (rule, sink))
+            ready_once(&record.id, built).map(|sink| (rule, sink, record.generation().to_string()))
         })
         .collect()
 }
@@ -875,12 +1154,14 @@ mod tests {
     mod panel {
         use super::{check, item, record, Counting, Recorder, SLACK};
         use crate::routing::{
-            gone_presentation, route_consented, route_remote, send_test_consented,
+            gone_presentation, route_consented, route_consented_logged, route_remote,
+            send_test_consented, send_test_consented_logged,
         };
         use chrono::{TimeZone, Utc};
         use stardust_core::api::Severity;
         use stardust_core::consent::{Consent, CONSENT_VERSION};
         use stardust_core::delivery::Outcome;
+        use stardust_core::delivery_log::{Begin, DeliveryLog, DeliveryResult};
         use stardust_core::i18n::Language;
         use stardust_core::integrations::{
             secret_account, IntegrationKind, IntegrationRecord, MemorySecretStore, SecretSlot,
@@ -1133,6 +1414,282 @@ mod tests {
                 );
             }
             assert_eq!(transport.urls().len(), 1);
+        }
+
+        #[test]
+        fn a_logged_alert_is_not_posted_again_after_a_restart() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let transport = Recorder::answering(200);
+            let items = [item("a", Severity::High)];
+            let path = std::env::temp_dir().join(format!(
+                "stardust-routing-restart-{}.json",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&path);
+            {
+                let log = DeliveryLog::open(&path).unwrap();
+                let outcomes = route_consented_logged(
+                    &mut Router::new(),
+                    &check(&records, &secrets, &items),
+                    &transport,
+                    &log,
+                );
+                assert_eq!(outcomes, [("ops".to_string(), Outcome::Delivered)]);
+                assert_eq!(transport.urls(), [SLACK]);
+            }
+
+            let log = DeliveryLog::open(&path).unwrap();
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &transport,
+                &log,
+            );
+            assert_eq!(
+                outcomes,
+                [("ops".to_string(), Outcome::Delivered)],
+                "the saved result is still shown"
+            );
+            assert_eq!(transport.urls().len(), 1, "not posted a second time");
+            let saved = log.records();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0].result, DeliveryResult::Delivered);
+            let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn a_logged_failure_waits_for_its_retry_instead_of_posting_again() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let transport = Recorder::answering(500);
+            let items = [item("a", Severity::High)];
+            let log = DeliveryLog::in_memory();
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &transport,
+                &log,
+            );
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::RetryPending)]);
+            assert_eq!(transport.urls().len(), 1);
+            let saved = log.records();
+            assert_eq!(saved[0].result, DeliveryResult::RetryScheduled);
+            assert_eq!(saved[0].attempt, 1);
+            assert!(saved[0].next_attempt_at.is_some());
+
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &transport,
+                &log,
+            );
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::RetryPending)]);
+            assert_eq!(transport.urls().len(), 1, "the next attempt is not due yet");
+        }
+
+        #[test]
+        fn a_logged_test_remembers_its_result() {
+            let records = [accepted(
+                IntegrationKind::GenericJson,
+                "json",
+                "hooks.example",
+            )];
+            let secrets = secrets();
+            let transport = Recorder::answering(204);
+            let now = Utc.with_ymd_and_hms(2026, 10, 31, 9, 0, 0).unwrap();
+            let log = DeliveryLog::in_memory();
+            assert_eq!(
+                send_test_consented_logged(
+                    &check(&records, &secrets, &[]),
+                    "json",
+                    now,
+                    &transport,
+                    &log,
+                )
+                .as_deref(),
+                Ok("hooks.example")
+            );
+            let saved = log.records();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0].result, DeliveryResult::Delivered);
+        }
+
+        #[test]
+        fn clearing_gone_state_lets_the_repaired_destination_receive_alerts() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let items = [item("a", Severity::High)];
+            let log = DeliveryLog::in_memory();
+            let gone = Recorder::answering(404);
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &gone,
+                &log,
+            );
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::GoneDisabled)]);
+
+            log.clear_gone("ops").unwrap();
+
+            let repaired = Recorder::answering(200);
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &repaired,
+                &log,
+            );
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::Delivered)]);
+            assert_eq!(repaired.urls(), [SLACK]);
+        }
+
+        #[test]
+        fn a_saved_gone_result_does_not_disable_a_repaired_destination() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let log = DeliveryLog::in_memory();
+            let future = Utc::now() + chrono::Duration::days(1);
+            let old = match log
+                .begin_alert(
+                    "ops",
+                    "old-alert",
+                    Severity::High,
+                    future,
+                    Default::default(),
+                )
+                .unwrap()
+            {
+                Begin::Send { id, .. } => id,
+                other => panic!("the old alert should send: {other:?}"),
+            };
+            log.finish(
+                &old,
+                Err(SinkError::Rejected(410)),
+                future,
+                Default::default(),
+            )
+            .unwrap();
+            let repaired = Recorder::answering(200);
+
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &[item("new-alert", Severity::High)]),
+                &repaired,
+                &log,
+            );
+
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::Delivered)]);
+            assert_eq!(repaired.urls(), [SLACK]);
+        }
+
+        #[test]
+        fn a_test_result_does_not_hide_a_pending_alert_retry() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let items = [item("a", Severity::High)];
+            let log = DeliveryLog::in_memory();
+            let failing = Recorder::answering(500);
+            assert_eq!(
+                route_consented_logged(
+                    &mut Router::new(),
+                    &check(&records, &secrets, &items),
+                    &failing,
+                    &log,
+                ),
+                [("ops".to_string(), Outcome::RetryPending)]
+            );
+            let test = Recorder::answering(204);
+            assert!(send_test_consented_logged(
+                &check(&records, &secrets, &[]),
+                "ops",
+                Utc::now(),
+                &test,
+                &log,
+            )
+            .is_ok());
+
+            assert_eq!(
+                route_consented_logged(
+                    &mut Router::new(),
+                    &check(&records, &secrets, &items),
+                    &failing,
+                    &log,
+                ),
+                [("ops".to_string(), Outcome::RetryPending)]
+            );
+        }
+
+        #[test]
+        fn an_exhausted_alert_is_not_shown_as_a_destination_refusal() {
+            let records = [accepted(
+                IntegrationKind::SlackIncoming,
+                "ops",
+                "hooks.slack.com",
+            )];
+            let secrets = secrets();
+            let items = [item("a", Severity::High)];
+            let log = DeliveryLog::in_memory();
+            let now = Utc::now();
+            let failing = Recorder::answering(500);
+            assert_eq!(
+                route_consented_logged(
+                    &mut Router::new(),
+                    &check(&records, &secrets, &items),
+                    &failing,
+                    &log,
+                ),
+                [("ops".to_string(), Outcome::RetryPending)]
+            );
+
+            for attempt in 2..=5 {
+                let at = now + chrono::Duration::days(attempt);
+                let Begin::Send { id, .. } = log
+                    .begin_alert_for_generation(
+                        "ops",
+                        records[0].generation(),
+                        "a",
+                        Severity::High,
+                        at,
+                        Default::default(),
+                    )
+                    .unwrap()
+                else {
+                    panic!("attempt {attempt} should send");
+                };
+                log.finish(&id, Err(SinkError::Busy(500)), at, Default::default())
+                    .unwrap();
+            }
+            let transport = Recorder::answering(200);
+
+            let outcomes = route_consented_logged(
+                &mut Router::new(),
+                &check(&records, &secrets, &items),
+                &transport,
+                &log,
+            );
+
+            assert_eq!(outcomes, [("ops".to_string(), Outcome::RetryExhausted)]);
+            assert!(transport.urls().is_empty());
         }
 
         #[test]
