@@ -402,6 +402,17 @@ impl Config {
         Ok(())
     }
 
+    pub fn remove_integration(&mut self, id: &str) -> Result<IntegrationRecord, IntegrationError> {
+        let id = parse_id(id)?;
+        let at = self
+            .file
+            .integrations
+            .iter()
+            .position(|record| record.id == id)
+            .ok_or(IntegrationError::Missing(id))?;
+        Ok(self.file.integrations.remove(at))
+    }
+
     /// Record the user's yes to what this integration sends, for its current
     /// destination.
     pub fn accept_integration_consent(&mut self, id: &str) -> Result<(), IntegrationError> {
@@ -1110,6 +1121,23 @@ mod tests {
                 .map(|consent| consent.host.as_str()),
             Some("b.example")
         );
+    }
+
+    #[test]
+    fn an_integration_can_be_removed_and_a_missing_one_is_refused() {
+        let mut config = Config::default_for("UTC").unwrap();
+        config
+            .add_integration(crate::integrations::IntegrationKind::SlackIncoming, "ops")
+            .unwrap();
+        config.set_integration_enabled("ops", true).unwrap();
+        let removed = config.remove_integration("ops").unwrap();
+        assert_eq!(removed.id, "ops");
+        assert!(removed.enabled);
+        assert!(config.integrations().is_empty());
+        assert!(matches!(
+            config.remove_integration("ops"),
+            Err(crate::integrations::IntegrationError::Missing(id)) if id == "ops"
+        ));
     }
 
     #[test]
