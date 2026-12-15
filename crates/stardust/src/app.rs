@@ -1246,6 +1246,21 @@ async fn run_check<S: TokenStore + SecretStore>(
             let quiet = schedule.is_quiet_at(local);
             let manual = matches!(kind, CheckKind::Manual);
             let interval_minutes = schedule.interval_minutes().unwrap_or(1440);
+            let mut presentation = outcome.presentation;
+            // Demo mode stops before post preparation and routing. Its
+            // backend makes no HTTP request, and this keeps a saved
+            // integration from making one either.
+            if matches!(client, Backend::Demo(_)) {
+                if presentation.show_os_notification {
+                    notify::show(&presentation);
+                }
+                return CheckSignal {
+                    presentation,
+                    publish: true,
+                    soften: false,
+                    posts: None,
+                };
+            }
             let summary_only: Vec<IntegrationRecord>;
             let summary_records: &[IntegrationRecord] = if panel_on {
                 // What consent states holds only for the per-alert posts.
@@ -1268,7 +1283,6 @@ async fn run_check<S: TokenStore + SecretStore>(
                     server_base: &server_base,
                 },
             );
-            let mut presentation = outcome.presentation;
             let mut posts = None;
             if !routing_on && !panel_on {
                 deliver::deliver(&notes);
@@ -1541,7 +1555,7 @@ mod tests {
     use stardust_core::config::{parse_config, Config, Feature};
     use stardust_core::connect::{DeviceFlow, FlowPhase};
     use stardust_core::http::HttpOrbitClient;
-    use stardust_core::integrations::{SecretError, SecretStore};
+    use stardust_core::integrations::{IntegrationKind, SecretError, SecretStore};
     use stardust_core::pet::ObservedCheck;
     use stardust_core::policy::Notice;
     use stardust_core::session_state::{SessionEvent, SessionState};
@@ -1558,6 +1572,7 @@ mod tests {
     struct TestStore {
         tokens: MemoryTokenStore,
         refuse_store: bool,
+        secret_reads: std::sync::atomic::AtomicUsize,
     }
 
     impl TestStore {
@@ -1565,6 +1580,7 @@ mod tests {
             Self {
                 tokens: MemoryTokenStore::new(),
                 refuse_store: false,
+                secret_reads: std::sync::atomic::AtomicUsize::new(0),
             }
         }
     }
@@ -1589,6 +1605,8 @@ mod tests {
             Ok(())
         }
         fn get(&self, _: &str) -> Result<Option<String>, SecretError> {
+            self.secret_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(None)
         }
         fn delete(&self, _: &str) -> Result<(), SecretError> {
@@ -1763,6 +1781,7 @@ mod tests {
         let store = TestStore {
             tokens: MemoryTokenStore::new(),
             refuse_store: true,
+            secret_reads: std::sync::atomic::AtomicUsize::new(0),
         };
         let mut flow = None;
         let attempt = live.request_new_sign_in();
@@ -2324,6 +2343,55 @@ mod tests {
     fn demo_sign_out_is_refused_for_every_feature_combination() {
         assert!(demo_sign_out_refused(true));
         assert!(!demo_sign_out_refused(false));
+    }
+
+    #[test]
+    fn a_demo_check_prepares_no_posts_and_reads_no_integration_secrets() {
+        for features in [
+            &[][..],
+            &[Feature::Routing][..],
+            &[Feature::IntegrationsPanel][..],
+            &[Feature::Routing, Feature::IntegrationsPanel][..],
+        ] {
+            let mut config = config_on("http://127.0.0.1:1", features);
+            {
+                let config = config.get_mut().unwrap();
+                config
+                    .add_integration(IntegrationKind::SlackIncoming, "ops")
+                    .unwrap();
+                config
+                    .set_integration_host("ops", "hooks.slack.com")
+                    .unwrap();
+                config.set_integration_enabled("ops", true).unwrap();
+            }
+            let backend = open_backend(true, "http://127.0.0.1:1").unwrap();
+            let (live, store) = (LivePet::new(1.0), TestStore::new());
+            let path = std::env::temp_dir()
+                .join(format!("stardust-test-{}", uuid::Uuid::new_v4()))
+                .join("config.json");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap();
+            let signal = runtime.block_on(run_check(
+                &backend,
+                &config,
+                &path,
+                &store,
+                &live,
+                &mut stardust_core::route::Router::new(),
+                &CheckKind::Manual,
+                false,
+            ));
+            assert!(signal.posts.is_none(), "{features:?}");
+            assert_eq!(
+                store
+                    .secret_reads
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "{features:?}"
+            );
+        }
     }
 
     #[test]
