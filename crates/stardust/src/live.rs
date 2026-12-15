@@ -5,7 +5,7 @@
 use chrono::{DateTime, Utc};
 use stardust_core::connect::FlowPhase;
 use stardust_core::delivery::{outcome_of_record, DeliveryBoard, Outcome};
-use stardust_core::delivery_log::DeliveryLog;
+use stardust_core::delivery_log::{DeliveryKind, DeliveryLog};
 use stardust_core::pet::ObservedCheck;
 use stardust_core::session_state::{Session, SessionEffect, SessionEvent, Transition};
 use std::path::Path;
@@ -294,6 +294,13 @@ impl LivePet {
     pub fn set_delivery_log(&self, log: DeliveryLog) {
         let mut inner = self.lock();
         for (id, record) in log.latest_by_destination() {
+            let record = match record.kind {
+                DeliveryKind::Test => log
+                    .last_alert_for_generation(&id, &record.destination_generation)
+                    .filter(|alert| outcome_of_record(alert) == Outcome::RetryPending)
+                    .unwrap_or(record),
+                DeliveryKind::Alert | DeliveryKind::State => record,
+            };
             inner.delivery.record(&id, outcome_of_record(&record));
         }
         inner.delivery_log = Some(log);
@@ -441,6 +448,54 @@ mod tests {
             Some(Outcome::HeldByQuietHours)
         );
         assert!(live.delivery_log().is_some());
+    }
+
+    #[test]
+    fn a_later_test_result_does_not_hide_a_pending_alert_retry_after_restart() {
+        use stardust_core::api::Severity;
+        use stardust_core::delivery::Outcome;
+        use stardust_core::delivery_log::{DeliveryLog, RetryPolicy};
+        use stardust_core::sink::SinkError;
+
+        let now = chrono::Utc::now();
+        let log = DeliveryLog::in_memory();
+        let stardust_core::delivery_log::Begin::Send { id, .. } = log
+            .begin_alert(
+                "ops",
+                "alert-a",
+                Severity::High,
+                now,
+                RetryPolicy::default(),
+            )
+            .unwrap()
+        else {
+            panic!("first alert attempt should send");
+        };
+        log.finish(
+            &id,
+            Err(SinkError::Unreachable),
+            now,
+            RetryPolicy::default(),
+        )
+        .unwrap();
+        let stardust_core::delivery_log::Begin::Send { id, .. } = log
+            .begin_test("ops", now + chrono::Duration::seconds(1))
+            .unwrap()
+        else {
+            panic!("the test should send");
+        };
+        log.finish(
+            &id,
+            Ok(()),
+            now + chrono::Duration::seconds(1),
+            RetryPolicy::once(),
+        )
+        .unwrap();
+
+        let live = LivePet::new(1.0);
+        live.set_delivery_log(log);
+
+        assert_eq!(live.delivery().get("ops"), Some(Outcome::RetryPending));
     }
 
     #[test]
