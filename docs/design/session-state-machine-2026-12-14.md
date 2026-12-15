@@ -94,6 +94,9 @@ A late approval is covered by the last row: after `SignedOut`, `Expired`,
 2. Replace the launch window's duplicate stage tracking with the machine's
    state, while keeping its display-only countdown and focus model.
 3. Add keychain-backed integration tests on each OS and record the evidence
-   separately from loopback tests.
+   separately from loopback tests. The manual tests now exist in
+   `crates/stardust/src/keychain.rs`. Linux passed against a private GNOME
+   Keyring 46.1 Secret Service store on 2026-12-15. macOS and Windows still
+   need their own runs.
 4. Show the five-minute expiry in tray and settings text without exposing
    token data.
