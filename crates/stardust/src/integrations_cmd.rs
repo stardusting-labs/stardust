@@ -45,6 +45,23 @@ pub fn apply(path: &Path, action: IntegrationAction) -> Result<(), String> {
             save_config(path, &config).map_err(|err| err.to_string())?;
             println!("added {} {id} (off)", parsed.as_str());
         }
+        IntegrationAction::Remove { id, yes } => {
+            let input = std::io::stdin().lock();
+            remove(
+                &mut config,
+                &secrets,
+                &id,
+                yes,
+                input,
+                &mut std::io::stdout(),
+            )?;
+            save_config(path, &config).map_err(|err| {
+                format!(
+                    "{id} was removed from the list in memory but the config could not be saved: {err}. Run the command again."
+                )
+            })?;
+            println!("removed {id} and its saved secrets");
+        }
         IntegrationAction::Enable { id, accept } => {
             if config.features().integrations_panel {
                 let input = std::io::stdin().lock();
@@ -282,6 +299,47 @@ fn list_note(
     } else {
         ""
     }
+}
+
+fn remove(
+    config: &mut Config,
+    secrets: &dyn SecretStore,
+    id: &str,
+    yes: bool,
+    input: impl std::io::BufRead,
+    output: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let record = config
+        .integrations()
+        .iter()
+        .find(|record| record.id == id)
+        .cloned()
+        .ok_or_else(|| format!("unknown integration {id}"))?;
+    if !yes {
+        writeln!(output, "Remove {id} and its saved secrets?")
+            .and_then(|()| write!(output, "Type yes to remove: "))
+            .and_then(|()| output.flush())
+            .map_err(|_| "could not write the question".to_string())?;
+        let answer = read_line(input, "answer").unwrap_or_default();
+        if !answer.eq_ignore_ascii_case("yes") {
+            return Err(format!("{id} was not removed"));
+        }
+    }
+    let slots = record.kind.secret_slots();
+    let failed = slots
+        .iter()
+        .filter(|slot| secrets.delete(&secret_account(&record.id, **slot)).is_err())
+        .count();
+    if failed > 0 {
+        return Err(format!(
+            "{id} was not removed from the config: {failed} of {} saved secrets could not be deleted. Deleted secrets stay deleted. Try again.",
+            slots.len()
+        ));
+    }
+    config
+        .remove_integration(id)
+        .map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 fn set_enabled(path: &Path, config: &mut Config, id: &str, enabled: bool) -> Result<(), String> {
@@ -568,11 +626,11 @@ fn initial_timezone() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{save_routing_key, save_url, set_route};
+    use super::{remove, save_routing_key, save_url, set_route};
     use stardust_core::api::Severity;
     use stardust_core::config::{Config, Feature, FieldUpdate, RoutingUpdate};
     use stardust_core::integrations::{
-        secret_account, IntegrationKind, MemorySecretStore, SecretSlot, SecretStore,
+        secret_account, IntegrationKind, MemorySecretStore, SecretError, SecretSlot, SecretStore,
     };
 
     const DISCORD: &str = "https://discord.com/api/webhooks/123456/example-token_1";
@@ -682,6 +740,110 @@ mod tests {
         let mut json = config_with(IntegrationKind::GenericJson, "json");
         json.set_feature(Feature::Routing, true);
         assert!(save_url(&mut json, &secrets, "json", TEAMS_WORKFLOW, None).is_err());
+    }
+
+    #[test]
+    fn removing_an_integration_deletes_all_of_its_keychain_items() {
+        for kind in [
+            IntegrationKind::SlackIncoming,
+            IntegrationKind::TeamsIncoming,
+            IntegrationKind::GenericJson,
+            IntegrationKind::OrbitMcp,
+            IntegrationKind::SlackMcp,
+            IntegrationKind::DiscordWebhook,
+            IntegrationKind::PagerDuty,
+        ] {
+            let mut config = config_with(kind, "one");
+            let secrets = MemorySecretStore::new();
+            for slot in kind.secret_slots() {
+                secrets
+                    .put(&secret_account("one", *slot), "secret")
+                    .unwrap();
+            }
+            let mut output = Vec::new();
+            remove(&mut config, &secrets, "one", true, &b""[..], &mut output).unwrap();
+            assert!(config.integrations().is_empty(), "{kind:?}");
+            for slot in kind.secret_slots() {
+                assert_eq!(stored(&secrets, "one", *slot), None, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn removal_needs_a_typed_yes_and_leaves_the_config_when_a_secret_fails() {
+        struct FailingDelete {
+            inner: MemorySecretStore,
+            account: String,
+        }
+        impl SecretStore for FailingDelete {
+            fn put(&self, account: &str, secret: &str) -> Result<(), SecretError> {
+                self.inner.put(account, secret)
+            }
+            fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
+                self.inner.get(account)
+            }
+            fn delete(&self, account: &str) -> Result<(), SecretError> {
+                if account == self.account {
+                    Err(SecretError::Keychain)
+                } else {
+                    self.inner.delete(account)
+                }
+            }
+        }
+
+        let mut config = config_with(IntegrationKind::SlackIncoming, "ops");
+        let secrets = MemorySecretStore::new();
+        for slot in config.integrations()[0].kind.secret_slots() {
+            secrets
+                .put(&secret_account("ops", *slot), "secret")
+                .unwrap();
+        }
+        let mut output = Vec::new();
+        let err = remove(
+            &mut config,
+            &secrets,
+            "ops",
+            false,
+            &b"no\n"[..],
+            &mut output,
+        )
+        .unwrap_err();
+        assert_eq!(err, "ops was not removed");
+        assert_eq!(config.integrations().len(), 1);
+        assert_eq!(
+            stored(&secrets, "ops", SecretSlot::Url).as_deref(),
+            Some("secret")
+        );
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .contains("Type yes to remove:"));
+
+        let failing = FailingDelete {
+            inner: secrets,
+            account: secret_account("ops", SecretSlot::Url),
+        };
+        let err = remove(
+            &mut config,
+            &failing,
+            "ops",
+            true,
+            &b""[..],
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(err.contains("1 of 2"), "{err}");
+        assert!(err.contains("Try again"), "{err}");
+        assert_eq!(config.integrations().len(), 1);
+        assert!(failing
+            .get(&secret_account("ops", SecretSlot::Url))
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            failing
+                .get(&secret_account("ops", SecretSlot::SigningSecret))
+                .unwrap(),
+            None
+        );
     }
 
     #[test]
