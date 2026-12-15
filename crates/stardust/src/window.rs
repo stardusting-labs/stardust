@@ -580,6 +580,16 @@ impl PopupApp {
         self.apply_settings(event_loop, action);
     }
 
+    fn request_settings_test(live: &LivePet, id: &str) -> bool {
+        if live.demo() {
+            live.record_delivery(id, Outcome::TestFailed);
+            return false;
+        }
+        live.record_delivery(id, Outcome::TestSending);
+        live.request_test(id);
+        true
+    }
+
     fn apply_settings(&mut self, event_loop: &ActiveEventLoop, action: SettingsAction) {
         match action {
             SettingsAction::None => return,
@@ -645,10 +655,9 @@ impl PopupApp {
                 self.set_integration(&id, true, Some(&host));
             }
             SettingsAction::SendTest { id } => {
-                // Posted from the check timer, like every alert.
-                self.session.live.record_delivery(&id, Outcome::TestSending);
-                self.session.live.request_test(&id);
-                self.session.wake.notify_one();
+                if Self::request_settings_test(&self.session.live, &id) {
+                    self.session.wake.notify_one();
+                }
             }
         }
         self.redraw_settings();
@@ -1968,14 +1977,16 @@ fn draw_sign_in(
 #[cfg(test)]
 mod tests {
     use super::{
-        centered, draw_sign_in, line_at, settings_size, sign_in_stage_for, LINE_GAP,
+        centered, draw_sign_in, line_at, settings_size, sign_in_stage_for, PopupApp, LINE_GAP,
         SETTINGS_COLUMNS,
     };
     use crate::font::{Painter, CELL_H, PAD};
+    use crate::live::LivePet;
     use stardust_core::a11y::{
         SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL, SETTINGS_FOCUS_TEXT, SETTINGS_TEXT,
     };
     use stardust_core::connect::{FlowPhase, IssuedCode};
+    use stardust_core::delivery::Outcome;
     use stardust_core::i18n::Language;
     use stardust_core::position::{ScreenPoint, ScreenRect};
     use stardust_core::session_state::{Session, SessionEvent};
@@ -2001,6 +2012,25 @@ mod tests {
         let lines = model.lines(now, Language::English);
         draw_sign_in(&mut buffer, width, height, &Painter::new(), &lines, scale);
         (buffer, width, height)
+    }
+
+    #[test]
+    fn a_demo_settings_send_test_is_not_queued_and_reads_no_secrets() {
+        let live = LivePet::new(1.0);
+        live.set_demo(true);
+
+        assert!(!PopupApp::request_settings_test(&live, "ops"));
+        assert!(live.take_tests().is_empty());
+        assert_eq!(live.delivery().get("ops"), Some(Outcome::TestFailed));
+    }
+
+    #[test]
+    fn a_settings_send_test_is_queued_outside_demo() {
+        let live = LivePet::new(1.0);
+
+        assert!(PopupApp::request_settings_test(&live, "ops"));
+        assert_eq!(live.take_tests(), ["ops".to_string()]);
+        assert_eq!(live.delivery().get("ops"), Some(Outcome::TestSending));
     }
 
     #[test]

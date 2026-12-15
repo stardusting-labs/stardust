@@ -256,6 +256,9 @@ impl LivePet {
     /// A second click before the first is handled does nothing.
     pub fn request_test(&self, id: &str) {
         let mut inner = self.lock();
+        if inner.demo {
+            return;
+        }
         if inner.tests.len() < MAX_PENDING_TESTS && !inner.tests.iter().any(|queued| queued == id) {
             inner.tests.push(id.to_string());
         }
@@ -354,6 +357,14 @@ mod tests {
             live.request_test(&format!("id-{index}"));
         }
         assert_eq!(live.take_tests().len(), super::MAX_PENDING_TESTS);
+    }
+
+    #[test]
+    fn a_demo_never_queues_a_test_send() {
+        let live = LivePet::new(1.0);
+        live.set_demo(true);
+        live.request_test("ops");
+        assert!(live.take_tests().is_empty());
     }
 
     #[test]

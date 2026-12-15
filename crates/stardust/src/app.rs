@@ -704,7 +704,7 @@ fn timer_request_with(
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .features();
-    if features.routing {
+    if features.routing && !live.demo() {
         if let Some(target) = test_send_target(id) {
             return Some(TimerRequest::Test(target.to_string()));
         }
@@ -1024,6 +1024,9 @@ fn send_tests<S: SecretStore>(
     inbox: &Inbox,
     ids: &[String],
 ) {
+    if live.demo() {
+        return;
+    }
     let (records, server_base, language, features, interval_minutes) = {
         let loaded = config.lock().unwrap_or_else(|err| err.into_inner());
         (
@@ -1250,7 +1253,7 @@ async fn run_check<S: TokenStore + SecretStore>(
             // Demo mode stops before post preparation and routing. Its
             // backend makes no HTTP request, and this keeps a saved
             // integration from making one either.
-            if matches!(client, Backend::Demo(_)) {
+            if live.demo() || matches!(client, Backend::Demo(_)) {
                 if presentation.show_os_notification {
                     notify::show(&presentation);
                 }
@@ -1542,7 +1545,7 @@ fn print_lines(lines: &[String]) {
 mod tests {
     use super::{
         demo_sign_out_refused, finish_sign_out_on_quit, first_run_connect, open_backend, plan_next,
-        run_check, run_requests, soft_signal, start_flow, step_flow, timer_request,
+        run_check, run_requests, send_tests, soft_signal, start_flow, step_flow, timer_request,
         timer_request_with, Backend, TimerRequest,
     };
     use crate::inbox::{Inbox, SignInUpdate, UiMsg};
@@ -2392,6 +2395,50 @@ mod tests {
                 "{features:?}"
             );
         }
+    }
+
+    struct PanicSecrets;
+
+    impl SecretStore for PanicSecrets {
+        fn put(&self, _: &str, _: &str) -> Result<(), SecretError> {
+            panic!("demo touched a saved secret")
+        }
+        fn get(&self, _: &str) -> Result<Option<String>, SecretError> {
+            panic!("demo touched a saved secret")
+        }
+        fn delete(&self, _: &str) -> Result<(), SecretError> {
+            panic!("demo touched a saved secret")
+        }
+    }
+
+    #[test]
+    fn a_demo_send_test_reads_no_secrets_and_sends_nothing() {
+        let config = config_on("http://127.0.0.1:1", &[Feature::Routing]);
+        let live = LivePet::new(1.0);
+        live.set_demo(true);
+        live.request_test("ops");
+        assert!(live.take_tests().is_empty());
+        let inbox = Inbox::new();
+        send_tests(
+            &config,
+            Path::new("/tmp/stardust-demo-send-test.json"),
+            &PanicSecrets,
+            &live,
+            &inbox,
+            &["ops".to_string()],
+        );
+        assert!(inbox.try_pop().is_none());
+        assert_eq!(live.delivery().get("ops"), None);
+    }
+
+    #[test]
+    fn a_demo_tray_send_test_never_becomes_a_timer_request() {
+        let config = config_on("http://127.0.0.1:1", &[Feature::Routing]);
+        let live = LivePet::new(1.0);
+        live.set_demo(true);
+        let menu_id = stardust_core::text::test_send_menu_id("ops");
+        let read_session = || panic!("demo read the keychain");
+        assert!(timer_request_with(&config, &live, &menu_id, &read_session).is_none());
     }
 
     #[test]
