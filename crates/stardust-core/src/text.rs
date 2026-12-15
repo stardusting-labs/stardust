@@ -7,6 +7,7 @@ use crate::i18n::{tr, Language, Msg};
 use crate::integrations::integrations_label;
 use crate::pet::{ObservedCheck, PetScale, PetSkin};
 use crate::schedule::{format_interval, Schedule};
+use crate::token::MAX_ACCESS_TOKEN_LIFETIME;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use chrono_tz::Tz;
 
@@ -34,6 +35,7 @@ pub struct MenuText {
     /// ORBIT connection line. Only with auto sign-in or the launch sign-in
     /// window on.
     pub status: Option<String>,
+    pub session_expiry: Option<String>,
     pub account: TrayAccount,
     /// `(menu id, label)` for "Send test" on each enabled sink. Only with
     /// routing on.
@@ -55,6 +57,31 @@ pub fn test_send_target(menu_id: &str) -> Option<&str> {
     menu_id
         .strip_prefix(TEST_SEND_PREFIX)
         .filter(|id| crate::integrations::parse_id(id).as_deref() == Ok(*id))
+}
+
+fn session_expiry_note(expires_at: DateTime<Utc>, timezone: Tz, language: Language) -> String {
+    let clock = expires_at.with_timezone(&timezone).format("%H:%M");
+    format!(
+        "{} {clock}. {}",
+        tr(language, Msg::SessionEnds),
+        tr(language, Msg::SessionLimitHint)
+    )
+}
+
+pub fn session_limit_note(language: Language) -> String {
+    tr(language, Msg::SessionLimitOnly).to_string()
+}
+
+pub fn session_expiry_summary(
+    expires_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    timezone: Tz,
+    language: Language,
+) -> String {
+    expires_at
+        .filter(|expires_at| *expires_at > now && *expires_at <= now + MAX_ACCESS_TOKEN_LIFETIME)
+        .map(|expires_at| session_expiry_note(expires_at, timezone, language))
+        .unwrap_or_else(|| session_limit_note(language))
 }
 
 /// Adds the connection line when auto sign-in or the launch sign-in window is
@@ -208,6 +235,7 @@ fn english_menu_text(config: &Config, now_utc: DateTime<Utc>) -> MenuText {
         pet_skin: config.pet_skin(),
         pet_scale: config.pet_scale(),
         status: None,
+        session_expiry: None,
         account: TrayAccount::SignIn,
         tests: Vec::new(),
         integrations_opens_panel: false,
@@ -256,11 +284,47 @@ fn weekday_name(time: DateTime<Tz>) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::menu_text;
+    use super::{menu_text, session_expiry_summary};
     use crate::config::{Config, FieldUpdate, ScheduleUpdate};
     use crate::copy::find_disallowed_copy;
+    use crate::i18n::Language;
     use chrono::TimeZone;
     use chrono::Utc;
+
+    #[test]
+    fn session_expiry_text_uses_local_clock_and_always_explains_the_limit() {
+        let now = Utc.with_ymd_and_hms(2026, 10, 21, 15, 0, 0).unwrap();
+        let expires = Utc.with_ymd_and_hms(2026, 10, 21, 15, 5, 0).unwrap();
+        assert_eq!(
+            session_expiry_summary(
+                Some(expires),
+                now,
+                "Asia/Bangkok".parse().unwrap(),
+                Language::English
+            ),
+            "Session ends 22:05. 5 min max. Sign in again after."
+        );
+        assert_eq!(
+            session_expiry_summary(None, now, "UTC".parse().unwrap(), Language::English),
+            "Sessions last 5 min. Sign in again after they end."
+        );
+        assert_eq!(
+            session_expiry_summary(
+                Some(expires + chrono::Duration::seconds(1)),
+                now,
+                "UTC".parse().unwrap(),
+                Language::English
+            ),
+            "Sessions last 5 min. Sign in again after they end.",
+            "an expiry beyond the five-minute contract is not shown"
+        );
+        assert!(
+            session_expiry_summary(None, now, "UTC".parse().unwrap(), Language::English)
+                .chars()
+                .count()
+                <= 52
+        );
+    }
 
     #[test]
     fn tray_text_names_the_interval_and_the_last_checked_time() {

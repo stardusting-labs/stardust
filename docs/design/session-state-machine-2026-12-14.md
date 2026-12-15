@@ -99,4 +99,6 @@ A late approval is covered by the last row: after `SignedOut`, `Expired`,
    Keyring 46.1 Secret Service store on 2026-12-15. macOS and Windows still
    need their own runs.
 4. Show the five-minute expiry in tray and settings text without exposing
-   token data.
+   token data. Both surfaces now use the server expiry in the configured time
+   zone, with fallback copy for the 300-second limit. Text and model tests
+   cover the wording; OS UI acceptance remains with the platform evidence.
