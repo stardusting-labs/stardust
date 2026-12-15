@@ -3,6 +3,7 @@
 //! Used only with the integrations panel on. Nothing here is written to disk
 //! or holds a destination; entries are integration ids and a fixed outcome.
 
+use crate::delivery_log::{DeliveryKind, DeliveryReason, DeliveryRecord, DeliveryResult};
 use crate::i18n::{tr, Language, Msg};
 use crate::route::Tally;
 use crate::sink::SinkError;
@@ -105,6 +106,47 @@ pub fn outcome_of(tally: Tally, error: Option<&SinkError>) -> Option<Outcome> {
         Some(Outcome::Delivered)
     } else {
         None
+    }
+}
+
+pub fn outcome_of_record(record: &DeliveryRecord) -> Outcome {
+    match record.kind {
+        DeliveryKind::Test => match record.result {
+            DeliveryResult::Delivered => Outcome::TestSent,
+            DeliveryResult::InFlight | DeliveryResult::RetryScheduled => Outcome::TestSending,
+            DeliveryResult::Failed | DeliveryResult::Refused | DeliveryResult::Skipped => {
+                Outcome::TestFailed
+            }
+        },
+        DeliveryKind::State => match record.reason {
+            Some(DeliveryReason::NeedsConsent) => Outcome::NeedsConsent,
+            Some(DeliveryReason::NotReady) => Outcome::NotReady,
+            Some(DeliveryReason::QuietHours | DeliveryReason::DoNotDisturb) => {
+                Outcome::HeldByQuietHours
+            }
+            Some(DeliveryReason::HourlyLimit | DeliveryReason::PerCheckLimit) => {
+                Outcome::RateLimited
+            }
+            _ => Outcome::NothingWaiting,
+        },
+        DeliveryKind::Alert => match record.result {
+            DeliveryResult::Delivered => Outcome::Delivered,
+            DeliveryResult::InFlight | DeliveryResult::RetryScheduled => Outcome::RetryPending,
+            DeliveryResult::Failed | DeliveryResult::Refused | DeliveryResult::Skipped => {
+                match record.reason {
+                    Some(DeliveryReason::Gone) => Outcome::GoneDisabled,
+                    Some(DeliveryReason::NeedsConsent) => Outcome::NeedsConsent,
+                    Some(DeliveryReason::NotReady) => Outcome::NotReady,
+                    Some(DeliveryReason::QuietHours | DeliveryReason::DoNotDisturb) => {
+                        Outcome::HeldByQuietHours
+                    }
+                    Some(DeliveryReason::HourlyLimit | DeliveryReason::PerCheckLimit) => {
+                        Outcome::RateLimited
+                    }
+                    _ => Outcome::Refused,
+                }
+            }
+        },
     }
 }
 

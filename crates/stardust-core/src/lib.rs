@@ -15,6 +15,7 @@ pub mod connect;
 pub mod consent;
 pub mod copy;
 pub mod delivery;
+pub mod delivery_log;
 pub mod dnd;
 pub mod http;
 pub mod i18n;

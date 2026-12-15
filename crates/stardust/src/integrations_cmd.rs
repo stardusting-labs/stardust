@@ -10,6 +10,7 @@ use chrono::Utc;
 use stardust_core::api::{resolve_server_base, Severity, ENV_SERVER_URL};
 use stardust_core::config::{load_config, save_config, Config, RoutingUpdate};
 use stardust_core::consent::{destination_host, needs_consent, what_is_sent};
+use stardust_core::delivery_log::DeliveryLog;
 use stardust_core::integrations::{secret_account, IntegrationKind, SecretSlot, SecretStore};
 use stardust_core::mcp::{
     initialize_request, server_name, tool_names, tools_list_request, SLACK_MCP_URL,
@@ -106,6 +107,12 @@ pub fn apply(path: &Path, action: IntegrationAction) -> Result<(), String> {
                 std::env::var(ENV_SERVER_URL).ok().as_deref(),
             )
             .map_err(|err| err.to_string())?;
+            let log = config
+                .features()
+                .routes_remote()
+                .then(|| DeliveryLog::open(DeliveryLog::next_to_config(path)))
+                .transpose()
+                .map_err(|err| format!("could not open delivery log: {err}"))?;
             let result = if config.features().integrations_panel {
                 let check = routing::CheckRouting {
                     records: config.integrations(),
@@ -116,16 +123,41 @@ pub fn apply(path: &Path, action: IntegrationAction) -> Result<(), String> {
                     now: std::time::Instant::now(),
                     interval_minutes: config.schedule().interval_minutes().unwrap_or(1440),
                 };
-                routing::send_test_consented(&check, &id, Utc::now(), &HttpsTransport::new())
+                match &log {
+                    Some(log) => routing::send_test_consented_logged(
+                        &check,
+                        &id,
+                        Utc::now(),
+                        &HttpsTransport::new(),
+                        log,
+                    ),
+                    None => routing::send_test_consented(
+                        &check,
+                        &id,
+                        Utc::now(),
+                        &HttpsTransport::new(),
+                    ),
+                }
             } else {
-                routing::send_test(
-                    config.integrations(),
-                    &secrets,
-                    &id,
-                    &base,
-                    Utc::now(),
-                    &HttpsTransport::new(),
-                )
+                match &log {
+                    Some(log) => routing::send_test_logged(
+                        config.integrations(),
+                        &secrets,
+                        &id,
+                        &base,
+                        Utc::now(),
+                        &HttpsTransport::new(),
+                        log,
+                    ),
+                    None => routing::send_test(
+                        config.integrations(),
+                        &secrets,
+                        &id,
+                        &base,
+                        Utc::now(),
+                        &HttpsTransport::new(),
+                    ),
+                }
             };
             let host = result.map_err(|err| format!("test to {id} did not go through: {err}"))?;
             println!("test sent to {id} ({host})");
