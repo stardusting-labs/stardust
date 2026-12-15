@@ -9,6 +9,10 @@ pub enum IntegrationAction {
         kind: String,
         id: String,
     },
+    Remove {
+        id: String,
+        yes: bool,
+    },
     Enable {
         id: String,
         /// Accept what the integration sends without being asked. Only with
@@ -126,6 +130,7 @@ Usage:
   stardust [--config PATH] character position X Y
   stardust [--config PATH] integration list
   stardust [--config PATH] integration add KIND ID
+  stardust [--config PATH] integration remove ID [--yes]
   stardust [--config PATH] integration enable ID
   stardust [--config PATH] integration disable ID
   stardust [--config PATH] integration url ID URL [SIGNING_SECRET]
@@ -441,6 +446,16 @@ fn parse_integration(
             finish(index, args.len())?;
             IntegrationAction::Add { kind, id }
         }
+        "remove" => {
+            let id = required(args, index, "id")?;
+            index += 1;
+            let yes = args.get(index).map(String::as_str) == Some("--yes");
+            if yes {
+                index += 1;
+            }
+            finish(index, args.len())?;
+            IntegrationAction::Remove { id, yes }
+        }
         "enable" => {
             let id = required(args, index, "id")?;
             index += 1;
@@ -705,6 +720,21 @@ mod tests {
             panic!("expected add");
         };
         assert_eq!((kind, id), ("json".to_string(), "ops".to_string()));
+        assert!(matches!(
+            parse(["integration", "remove", "ops"]).unwrap(),
+            Command::Integration {
+                action: super::IntegrationAction::Remove { id, yes: false },
+                ..
+            } if id == "ops"
+        ));
+        assert!(matches!(
+            parse(["integration", "remove", "ops", "--yes"]).unwrap(),
+            Command::Integration {
+                action: super::IntegrationAction::Remove { id, yes: true },
+                ..
+            } if id == "ops"
+        ));
+        assert!(parse(["integration", "remove", "ops", "extra"]).is_err());
         assert!(matches!(
             parse(["integration", "enable", "ops"]).unwrap(),
             Command::Integration {
