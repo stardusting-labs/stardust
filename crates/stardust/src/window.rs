@@ -7,6 +7,7 @@
 //! window is open. It ends only on Quit.
 
 use crate::actions::{apply_menu, MenuEffect};
+use crate::browser::{self, OpenOutcome};
 use crate::font::{self, Painter, Pen};
 use crate::inbox::{Inbox, SignInUpdate, UiMsg, Wake};
 use crate::keychain::KeychainTokenStore;
@@ -592,6 +593,16 @@ impl PopupApp {
         self.apply_settings(event_loop, action);
     }
 
+    fn request_settings_test(live: &LivePet, id: &str) -> bool {
+        if live.demo() {
+            live.record_delivery(id, Outcome::TestFailed);
+            return false;
+        }
+        live.record_delivery(id, Outcome::TestSending);
+        live.request_test(id);
+        true
+    }
+
     fn apply_settings(&mut self, event_loop: &ActiveEventLoop, action: SettingsAction) {
         match action {
             SettingsAction::None => return,
@@ -657,10 +668,9 @@ impl PopupApp {
                 self.set_integration(&id, true, Some(&host));
             }
             SettingsAction::SendTest { id } => {
-                // Posted from the check timer, like every alert.
-                self.session.live.record_delivery(&id, Outcome::TestSending);
-                self.session.live.request_test(&id);
-                self.session.wake.notify_one();
+                if Self::request_settings_test(&self.session.live, &id) {
+                    self.session.wake.notify_one();
+                }
             }
         }
         self.redraw_settings();
@@ -890,10 +900,8 @@ impl PopupApp {
             SignInAction::None => return,
             SignInAction::Moved => {}
             SignInAction::Open(url) => {
-                // Detached, so a browser that stays in the foreground does
-                // not hold up the window.
-                if let Err(err) = open::that_detached(&url) {
-                    eprintln!("stardust: could not open the browser: {err}");
+                let outcome = browser::open_detached(&url, self.session.demo);
+                if outcome != OpenOutcome::Opened {
                     if let Some(window) = self.sign_in_window.as_mut() {
                         window.model.note_browser_failed();
                     }
@@ -1262,6 +1270,37 @@ impl PopupApp {
         }
     }
 
+    fn open_bubble_link(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(presentation) = self
+            .bubble
+            .as_ref()
+            .map(|bubble| bubble.presentation.clone())
+        else {
+            return;
+        };
+        if presentation.summary.details_url.is_empty() {
+            self.bubble = None;
+            return;
+        }
+        let outcome = {
+            let config = self
+                .session
+                .config
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            open_details(
+                &config,
+                &presentation.summary.details_url,
+                self.session.demo,
+            )
+        };
+        if outcome == OpenOutcome::DemoBlocked {
+            self.show_bubble(event_loop, demo_browser_notice(self.language()));
+            return;
+        }
+        self.bubble = None;
+    }
+
     fn drain(&mut self, event_loop: &ActiveEventLoop) {
         while self.failure.is_none() {
             let Some(message) = self.session.inbox.try_pop() else {
@@ -1580,15 +1619,7 @@ impl ApplicationHandler<Wake> for PopupApp {
                 ..
             } => {
                 if self.bubble_id() == Some(id) && state == ElementState::Pressed {
-                    if let Some(bubble) = self.bubble.as_ref() {
-                        let config = self
-                            .session
-                            .config
-                            .lock()
-                            .unwrap_or_else(|err| err.into_inner());
-                        open_details(&config, &bubble.presentation.summary.details_url);
-                    }
-                    self.bubble = None;
+                    self.open_bubble_link(event_loop);
                 }
                 if self.character_id() == Some(id) {
                     match state {
@@ -1830,17 +1861,31 @@ fn corner_outside(x: u32, y: u32, width: u32, height: u32, radius: u32) -> bool 
     dx * dx + dy * dy > (radius as i32) * (radius as i32)
 }
 
-fn open_details(config: &stardust_core::config::Config, url: &str) {
+fn open_details(config: &stardust_core::config::Config, url: &str, demo: bool) -> OpenOutcome {
+    if demo {
+        return browser::open(url, true);
+    }
     let Ok(base) = resolve_server_base(
         config.server_base_url(),
         std::env::var(ENV_SERVER_URL).ok().as_deref(),
     ) else {
-        return;
+        return OpenOutcome::Failed;
     };
     if is_allowed_https_url(&base, url) {
-        if let Err(err) = open::that(url) {
-            eprintln!("stardust: could not open the workspace: {err}");
-        }
+        browser::open(url, false)
+    } else {
+        OpenOutcome::Failed
+    }
+}
+
+fn demo_browser_notice(language: Language) -> Presentation {
+    Presentation {
+        show_bubble: true,
+        show_os_notification: false,
+        summary: Summary {
+            lines: vec![tr(language, Msg::DemoBrowserBlocked).to_string()],
+            details_url: String::new(),
+        },
     }
 }
 
@@ -1980,15 +2025,19 @@ fn draw_sign_in(
 #[cfg(test)]
 mod tests {
     use super::{
-        centered, draw_sign_in, line_at, settings_size, sign_in_stage_for, LINE_GAP,
-        SETTINGS_COLUMNS,
+        centered, demo_browser_notice, draw_sign_in, line_at, open_details, settings_size,
+        sign_in_stage_for, PopupApp, LINE_GAP, SETTINGS_COLUMNS,
     };
+    use crate::browser::OpenOutcome;
     use crate::font::{Painter, CELL_H, PAD};
+    use crate::live::LivePet;
     use stardust_core::a11y::{
         SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL, SETTINGS_FOCUS_TEXT, SETTINGS_TEXT,
     };
+    use stardust_core::config::Config;
     use stardust_core::connect::{FlowPhase, IssuedCode};
-    use stardust_core::i18n::Language;
+    use stardust_core::delivery::Outcome;
+    use stardust_core::i18n::{tr, Language, Msg};
     use stardust_core::position::{ScreenPoint, ScreenRect};
     use stardust_core::session_state::{Session, SessionEvent};
     use stardust_core::settings::SignInStage;
@@ -2013,6 +2062,52 @@ mod tests {
         let lines = model.lines(now, Language::English);
         draw_sign_in(&mut buffer, width, height, &Painter::new(), &lines, scale);
         (buffer, width, height)
+    }
+
+    #[test]
+    fn a_demo_settings_send_test_is_not_queued_and_reads_no_secrets() {
+        let live = LivePet::new(1.0);
+        live.set_demo(true);
+
+        assert!(!PopupApp::request_settings_test(&live, "ops"));
+        assert!(live.take_tests().is_empty());
+        assert_eq!(live.delivery().get("ops"), Some(Outcome::TestFailed));
+    }
+
+    #[test]
+    fn a_demo_bubble_link_is_blocked_before_the_browser() {
+        let config = Config::default_for("UTC").unwrap();
+
+        assert_eq!(
+            open_details(
+                &config,
+                "https://helloorbit.app/rust-preview/pqc/studio/app/findings/by-severity",
+                true,
+            ),
+            OpenOutcome::DemoBlocked
+        );
+    }
+
+    #[test]
+    fn the_demo_browser_notice_is_local_and_has_no_link() {
+        let notice = demo_browser_notice(Language::English);
+
+        assert_eq!(
+            notice.summary.lines,
+            vec![tr(Language::English, Msg::DemoBrowserBlocked).to_string()]
+        );
+        assert!(notice.summary.details_url.is_empty());
+        assert!(notice.show_bubble);
+        assert!(!notice.show_os_notification);
+    }
+
+    #[test]
+    fn a_settings_send_test_is_queued_outside_demo() {
+        let live = LivePet::new(1.0);
+
+        assert!(PopupApp::request_settings_test(&live, "ops"));
+        assert_eq!(live.take_tests(), ["ops".to_string()]);
+        assert_eq!(live.delivery().get("ops"), Some(Outcome::TestSending));
     }
 
     #[test]

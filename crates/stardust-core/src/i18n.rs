@@ -20,6 +20,7 @@ pub enum Msg {
     HideCharacter,
     NoteUnavailable,
     NoteSignedOut,
+    DemoBrowserBlocked,
     RetryLater,
     SignInHint,
     SettingsTitle,
@@ -119,7 +120,7 @@ pub enum Msg {
     SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 106] = [
+pub const ALL_MSGS: [Msg; 107] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -129,6 +130,7 @@ pub const ALL_MSGS: [Msg; 106] = [
     Msg::HideCharacter,
     Msg::NoteUnavailable,
     Msg::NoteSignedOut,
+    Msg::DemoBrowserBlocked,
     Msg::RetryLater,
     Msg::SignInHint,
     Msg::SettingsTitle,
@@ -245,6 +247,7 @@ fn english(msg: Msg) -> &'static str {
         Msg::HideCharacter => "Hide character",
         Msg::NoteUnavailable => "ORBIT is not available right now",
         Msg::NoteSignedOut => "Sign in to see ORBIT items",
+        Msg::DemoBrowserBlocked => "Browser links are off in demo mode",
         Msg::RetryLater => "Stardust will try again later",
         Msg::SignInHint => "Choose Sign in from the tray menu",
         Msg::SettingsTitle => "Stardust settings",

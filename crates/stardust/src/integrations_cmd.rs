@@ -102,7 +102,7 @@ pub fn apply(path: &Path, action: IntegrationAction) -> Result<(), String> {
                 .set_integration_client_id(&id, &client_id)
                 .map_err(|err| err.to_string())?;
             save_config(path, &config).map_err(|err| err.to_string())?;
-            slack_sign_in(&secrets, &id, &client_id)?;
+            slack_sign_in(&secrets, &id, &client_id, false)?;
         }
         IntegrationAction::Connect { id } => connect(&config, &secrets, &id)?,
         IntegrationAction::Key { id, key } => {

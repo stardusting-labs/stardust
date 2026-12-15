@@ -3,6 +3,7 @@
 //! The user code is printed or shown in the settings window. The device
 //! code and the access token are not. Tokens are stored in the OS keychain.
 
+use crate::browser;
 use crate::keychain::KeychainTokenStore;
 use crate::live::LivePet;
 use chrono::Utc;
@@ -48,6 +49,9 @@ pub fn sign_in_with(
     live: &LivePet,
     on_code: &mut OnCode<'_>,
 ) -> Result<(), String> {
+    if live.demo() {
+        return Err("sign-in is not available in demo mode".to_string());
+    }
     if !matches!(
         live.session().as_ref().map(Session::state),
         Some(stardust_core::session_state::SessionState::RequestingCode)
@@ -75,7 +79,7 @@ pub fn sign_in_with(
     let origin = https_origin(&base);
     on_code(&started.user_code, url.as_deref(), origin.as_deref());
     if let Some(url) = &url {
-        let _ = open::that(url);
+        let _ = browser::open(url, live.demo());
     }
     let approved = client
         .wait_for_device_token(&started.device_code, started.expires_in, started.interval)
@@ -177,9 +181,10 @@ pub fn begin_sign_out(tokens: &dyn TokenStore, live: &LivePet) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
-    use super::begin_sign_out;
+    use super::{begin_sign_out, sign_in_with};
     use crate::live::LivePet;
     use chrono::{DateTime, TimeDelta, Utc};
+    use stardust_core::config::Config;
     use stardust_core::pet::ObservedCheck;
     use stardust_core::token::{MemoryTokenStore, StoredToken, TokenError, TokenStore};
 
@@ -216,6 +221,19 @@ mod tests {
         assert!(requests.cancel, "a running sign-in is dropped");
         assert_eq!(requests.connect, None, "and one about to start never does");
         assert!(live.take_sign_out().is_some(), "the timer finishes it");
+    }
+
+    #[test]
+    fn demo_sign_in_stops_before_a_code_or_browser() {
+        let config = Config::default_for("UTC").unwrap();
+        let live = LivePet::new(1.0);
+        live.set_demo(true);
+        let mut code_shown = false;
+
+        let result = sign_in_with(&config, &live, &mut |_, _, _| code_shown = true);
+
+        assert_eq!(result.unwrap_err(), "sign-in is not available in demo mode");
+        assert!(!code_shown);
     }
 
     #[test]
