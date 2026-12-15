@@ -4,7 +4,7 @@ This page restates the Privacy section of [README.md](README.md). It adds no new
 
 Stardust does not send telemetry.
 
-`--demo` uses sample items and makes no network calls. It does not read integration secrets or prepare integration posts.
+`--demo` uses sample items and makes no network calls. It does not read integration secrets or prepare integration posts. A `Send test` click does not read a destination or send anything.
 
 Stored on this computer:
 
