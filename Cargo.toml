@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/stardust-core", "crates/stardust"]
+members = ["crates/stardust-core", "crates/stardust", "crates/stardust-mobile"]
 
 [workspace.package]
 edition = "2021"

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mobile-bridge"
+description = "Enables the mobile_bridge command without any pre-configured scope."
+commands.allow = ["mobile_bridge"]
+
+[[permission]]
+identifier = "deny-mobile-bridge"
+description = "Denies the mobile_bridge command without any pre-configured scope."
+commands.deny = ["mobile_bridge"]

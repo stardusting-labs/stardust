@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light">
+    <title>HelloOrbit</title>
+    <link rel="stylesheet" href="app.css">
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main class="shell">
+      <section class="intro" aria-labelledby="product-title">
+        <div class="brand">
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <circle cx="16" cy="16" r="5" fill="currentColor"></circle>
+            <ellipse cx="16" cy="16" rx="14" ry="7" fill="none" stroke="currentColor" stroke-width="1.5" transform="rotate(-35 16 16)"></ellipse>
+            <circle cx="27" cy="8" r="2" fill="currentColor"></circle>
+          </svg>
+          <span>HelloOrbit</span>
+        </div>
+        <div class="orbit" aria-hidden="true">
+          <svg viewBox="0 0 360 260">
+            <ellipse cx="180" cy="130" rx="154" ry="74" fill="none" stroke="currentColor" stroke-opacity=".28" transform="rotate(-24 180 130)"></ellipse>
+            <ellipse cx="180" cy="130" rx="108" ry="48" fill="none" stroke="currentColor" stroke-opacity=".45" transform="rotate(32 180 130)"></ellipse>
+            <circle cx="180" cy="130" r="35" fill="currentColor"></circle>
+            <circle cx="320" cy="62" r="8" fill="currentColor"></circle>
+            <circle cx="72" cy="207" r="4" fill="currentColor" fill-opacity=".7"></circle>
+          </svg>
+        </div>
+        <h1 id="product-title">Your workspace, within reach.</h1>
+        <p class="summary">Open HelloOrbit and continue where you left off.</p>
+      </section>
+      <section class="panel" aria-labelledby="status-title" aria-busy="true">
+        <div class="status-mark" aria-hidden="true"></div>
+        <h2 id="status-title">Opening HelloOrbit</h2>
+        <p id="status-message" class="status-message" role="status" aria-live="polite">Checking your connection.</p>
+        <div class="actions">
+          <button id="retry" type="button" hidden>Try again</button>
+          <button id="open-browser" class="secondary" type="button" hidden>Open in browser</button>
+        </div>
+        <p class="privacy">This app does not save your assistant pages for offline use.</p>
+      </section>
+    </main>
+  </body>
+</html>
