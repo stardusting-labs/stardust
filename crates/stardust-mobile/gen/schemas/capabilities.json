@@ -1,0 +1,1 @@
+{"mobile-shell":{"identifier":"mobile-shell","description":"Allow the bundled shell to use the two mobile bridge operations.","local":true,"windows":["main"],"webviews":["main"],"permissions":["allow-mobile-bridge"]}}
