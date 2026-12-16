@@ -4,7 +4,7 @@ Stardust is an early-preview desktop companion for [ORBIT](https://github.com/st
 
 This is not a chat product. There is no message composer, no conversational assistant, and no language-model call. Choosing a bubble opens the matching ORBIT workspace page in your browser.
 
-The default server is `https://helloorbit.app`. `--demo` uses sample items and does not open a network connection.
+The default server is `https://helloorbit.app`.
 
 ## What a check shows
 
@@ -79,8 +79,6 @@ Sign in from the settings window, from Sign in in the tray menu, or with `stardu
 
 The server is `https://helloorbit.app` unless `server_base_url` is set in the config file or `STARDUST_SERVER_URL` is set in the environment. The environment value wins. A 401 clears the saved token and asks you to sign in again. A 404, or a server that cannot be reached, shows a calm note and retries with backoff.
 
-`--demo` skips sign-in and shows sample items.
-
 ### Sign-in window at launch
 
 This is off until you turn it on. Quit Stardust first, because a running app writes its own copy of the config back after each check, so a change made while it runs is lost.
@@ -89,7 +87,7 @@ This is off until you turn it on. Quit Stardust first, because a running app wri
 stardust feature launch-sign-in-window on
 ```
 
-With it on, starting Stardust with no usable sign-in opens a sign-in window. The window opens by itself only at launch, including a start at login. Sign in in the tray and the Account row in the settings window also open it. A sign-in that lapses while the app runs is shown in the tray and the bubble, and no window appears. `--demo`, `--headless`, and a machine with no display never open it. With no display, Sign in in the tray prints the code and the address to the terminal.
+With it on, starting Stardust with no usable sign-in opens a sign-in window. The window opens by itself only at launch, including a start at login. Sign in in the tray and the Account row in the settings window also open it. A sign-in that lapses while the app runs is shown in the tray and the bubble, and no window appears. `--headless` and a machine with no display never open it. With no display, Sign in in the tray prints the code and the address to the terminal.
 
 The window shows a large user code, the address of the ORBIT account page, how long the code has left, and rows to open the page, copy the code, or cancel. The window does not open your browser by itself. `stardust sign-in` in a terminal still does. Only enter the code if you started the sign-in, because approving a code signs in whichever computer asked for it. Denied, expired, offline, a server with sign-in off, and a keychain failure each have their own message and a way to try again.
 
@@ -97,7 +95,7 @@ Cancel, Esc, and closing the window all stop polling on this computer, and the a
 
 The window works from the keyboard: arrows or Tab move, and Enter or Space chooses. While it is still asking for a code, Enter does nothing and Esc cancels. Keys and clicks wait half a second after the window opens or changes, so a stray Enter does not act on a row you have not seen. The focused row is marked with `>` and a dark band. A screen reader can read the window title, which names the state and the code, but not the rows.
 
-After you approve, the token goes to the OS keychain, the window closes after two seconds, and a check runs right away. The tray then shows the connection and offers Sign out, and Sign in appears again once the saved sign-in has lapsed. Sign out from the tray, the settings window, or `stardust sign-out` removes the local copy. If the keychain will not delete the record, Stardust says so and stays signed in. With this feature on, `stardust --demo sign-out` is refused.
+After you approve, the token goes to the OS keychain, the window closes after two seconds, and a check runs right away. The tray then shows the connection and offers Sign out, and Sign in appears again once the saved sign-in has lapsed. Sign out from the tray, the settings window, or `stardust sign-out` removes the local copy. If the keychain will not delete the record, Stardust says so and stays signed in.
 
 Copy code uses the OS clipboard. On Linux it needs X11 or an X11 bridge under Wayland, and the window says so when it cannot copy. There the copied code stays available until the window closes.
 
@@ -127,7 +125,6 @@ Stardust is English only. The tray menu, the settings window, notices, and notif
 
 ```text
 stardust
-stardust --demo
 stardust --check-once
 stardust schedule show
 stardust schedule set --interval 45m --time 09:00 --time 13:00 --time 18:00 --weekdays mon-fri --quiet 22:00-07:00
@@ -225,15 +222,13 @@ The same text is in [PRIVACY.md](PRIVACY.md).
 
 Stardust does not send telemetry.
 
-`--demo` uses sample items and makes no network calls. It does not read integration secrets or prepare integration posts. A `Send test` click does not read a destination or send anything.
-
 Stored on this computer:
 
 - The config file holds the schedule, character position, skin, size, onboarding state, last checked time, and an optional server address. It also holds integration ids, public hosts and endpoints, public client ids, consent, and routing settings. An older alerts cursor, if one is still in the file, is cleared and is not sent. The file does not hold the access token.
 - The OS keychain holds the ORBIT access token and the integration secrets that you save: destination URLs, signing secrets, PagerDuty routing keys, and MCP or Slack OAuth tokens.
 - `delivery-log.json` sits beside the config file. The log keeps alert receipts and up to 512 test and state records. It does not remove alert receipts automatically. It removes the oldest test and state records when the log holds 512 of them. Each record contains destination and delivery IDs, delivery kind, number of attempts, result and reason, timestamps, HTTP status, and severity. The log does not contain alert titles, destination URLs, payloads, signing secrets, routing keys, or access or refresh tokens.
 
-Network calls, when you are not in `--demo`:
+Network calls:
 
 - `POST /api/pqc/v1/account/device/code` and `POST /api/pqc/v1/account/device/token` during sign-in.
 - `GET /api/pqc/v1/desktop/status` and `GET /api/pqc/v1/desktop/alerts` on each check, with the keychain token as a bearer header. A 404 with an empty body means those routes are turned off. The alerts response is the current list, with no cursor.

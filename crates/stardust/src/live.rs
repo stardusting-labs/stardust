@@ -36,7 +36,6 @@ struct Inner {
     session_until: Option<DateTime<Utc>>,
     sign_in_window_open: bool,
     clear_token_requested: bool,
-    demo: bool,
 }
 
 /// What the check timer should do about the device sign-in on this tick. It
@@ -72,7 +71,6 @@ impl LivePet {
                 session_until: None,
                 sign_in_window_open: false,
                 clear_token_requested: false,
-                demo: false,
             })),
         }
     }
@@ -248,21 +246,10 @@ impl LivePet {
             || inner.session.as_ref().is_some_and(Session::is_active)
     }
 
-    pub fn set_demo(&self, demo: bool) {
-        self.lock().demo = demo;
-    }
-
-    pub fn demo(&self) -> bool {
-        self.lock().demo
-    }
-
     /// Ask the check timer to post the test message to integration `id`.
     /// A second click before the first is handled does nothing.
     pub fn request_test(&self, id: &str) {
         let mut inner = self.lock();
-        if inner.demo {
-            return;
-        }
         if inner.tests.len() < MAX_PENDING_TESTS && !inner.tests.iter().any(|queued| queued == id) {
             inner.tests.push(id.to_string());
         }
@@ -394,14 +381,6 @@ mod tests {
             live.request_test(&format!("id-{index}"));
         }
         assert_eq!(live.take_tests().len(), super::MAX_PENDING_TESTS);
-    }
-
-    #[test]
-    fn a_demo_never_queues_a_test_send() {
-        let live = LivePet::new(1.0);
-        live.set_demo(true);
-        live.request_test("ops");
-        assert!(live.take_tests().is_empty());
     }
 
     #[test]

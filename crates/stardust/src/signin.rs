@@ -49,9 +49,6 @@ pub fn sign_in_with(
     live: &LivePet,
     on_code: &mut OnCode<'_>,
 ) -> Result<(), String> {
-    if live.demo() {
-        return Err("sign-in is not available in demo mode".to_string());
-    }
     if !matches!(
         live.session().as_ref().map(Session::state),
         Some(stardust_core::session_state::SessionState::RequestingCode)
@@ -79,7 +76,7 @@ pub fn sign_in_with(
     let origin = https_origin(&base);
     on_code(&started.user_code, url.as_deref(), origin.as_deref());
     if let Some(url) = &url {
-        let _ = browser::open(url, live.demo());
+        let _ = browser::open(url);
     }
     let approved = client
         .wait_for_device_token(&started.device_code, started.expires_in, started.interval)
@@ -168,9 +165,6 @@ pub fn adopt_session(live: &LivePet, read: SessionRead, now: chrono::DateTime<Ut
 /// A record that could not be deleted is an error, and nothing else changes,
 /// so the app does not claim to be signed out while the keychain holds one.
 pub fn begin_sign_out(tokens: &dyn TokenStore, live: &LivePet) -> Result<(), String> {
-    if live.demo() {
-        return Ok(());
-    }
     tokens.clear().map_err(|err| err.to_string())?;
     live.apply_session(SessionEvent::SignOut, Utc::now());
     live.queue_sign_out();
@@ -181,10 +175,9 @@ pub fn begin_sign_out(tokens: &dyn TokenStore, live: &LivePet) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
-    use super::{begin_sign_out, sign_in_with};
+    use super::begin_sign_out;
     use crate::live::LivePet;
     use chrono::{DateTime, TimeDelta, Utc};
-    use stardust_core::config::Config;
     use stardust_core::pet::ObservedCheck;
     use stardust_core::token::{MemoryTokenStore, StoredToken, TokenError, TokenStore};
 
@@ -221,36 +214,6 @@ mod tests {
         assert!(requests.cancel, "a running sign-in is dropped");
         assert_eq!(requests.connect, None, "and one about to start never does");
         assert!(live.take_sign_out().is_some(), "the timer finishes it");
-    }
-
-    #[test]
-    fn demo_sign_in_stops_before_a_code_or_browser() {
-        let config = Config::default_for("UTC").unwrap();
-        let live = LivePet::new(1.0);
-        live.set_demo(true);
-        let mut code_shown = false;
-
-        let result = sign_in_with(&config, &live, &mut |_, _, _| code_shown = true);
-
-        assert_eq!(result.unwrap_err(), "sign-in is not available in demo mode");
-        assert!(!code_shown);
-    }
-
-    #[test]
-    fn demo_sign_out_never_touches_the_real_keychain() {
-        let now = Utc::now();
-        let store = MemoryTokenStore::new();
-        store
-            .store(&StoredToken::issue("access", now + TimeDelta::seconds(120), now).unwrap())
-            .unwrap();
-        let live = LivePet::new(1.0);
-        live.set_demo(true);
-        live.set_signed_in(true);
-        begin_sign_out(&store, &live).unwrap();
-        assert!(store.load(now).unwrap().is_some());
-        assert_eq!(live.signed_in(), Some(true));
-        assert!(live.take_sign_out().is_none());
-        assert!(!live.take_flow_requests().cancel);
     }
 
     #[test]

@@ -1,26 +1,20 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenOutcome {
     Opened,
-    DemoBlocked,
     Failed,
 }
 
-pub fn open(url: &str, demo: bool) -> OpenOutcome {
-    guard(url, demo, |url| {
-        open::that(url).map_err(|err| err.to_string())
-    })
+pub fn open(url: &str) -> OpenOutcome {
+    guard(url, |url| open::that(url).map_err(|err| err.to_string()))
 }
 
-pub fn open_detached(url: &str, demo: bool) -> OpenOutcome {
-    guard(url, demo, |url| {
+pub fn open_detached(url: &str) -> OpenOutcome {
+    guard(url, |url| {
         open::that_detached(url).map_err(|err| err.to_string())
     })
 }
 
-fn guard(url: &str, demo: bool, launch: impl FnOnce(&str) -> Result<(), String>) -> OpenOutcome {
-    if demo {
-        return OpenOutcome::DemoBlocked;
-    }
+fn guard(url: &str, launch: impl FnOnce(&str) -> Result<(), String>) -> OpenOutcome {
     match launch(url) {
         Ok(()) => OpenOutcome::Opened,
         Err(err) => {
@@ -36,23 +30,10 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn demo_never_calls_the_browser_launcher() {
-        let called = Cell::new(false);
-
-        let outcome = guard("https://helloorbit.app/findings", true, |_| {
-            called.set(true);
-            Ok(())
-        });
-
-        assert_eq!(outcome, OpenOutcome::DemoBlocked);
-        assert!(!called.get());
-    }
-
-    #[test]
-    fn outside_demo_the_browser_launcher_runs_once() {
+    fn the_browser_launcher_runs_once() {
         let called = Cell::new(0);
 
-        let outcome = guard("https://helloorbit.app/findings", false, |url| {
+        let outcome = guard("https://helloorbit.app/findings", |url| {
             called.set(called.get() + 1);
             assert_eq!(url, "https://helloorbit.app/findings");
             Ok(())
@@ -60,5 +41,14 @@ mod tests {
 
         assert_eq!(outcome, OpenOutcome::Opened);
         assert_eq!(called.get(), 1);
+    }
+
+    #[test]
+    fn a_failed_launch_is_reported() {
+        let outcome = guard("https://helloorbit.app/findings", |_| {
+            Err("no browser".to_string())
+        });
+
+        assert_eq!(outcome, OpenOutcome::Failed);
     }
 }

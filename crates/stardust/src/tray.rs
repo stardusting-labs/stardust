@@ -50,7 +50,10 @@ pub fn tray_text(config: &Config, live: &LivePet, language: Language) -> MenuTex
     let phase = live.phase();
     let known = if features.launch_sign_in_window {
         let known = live.signed_in_at(now);
-        text.account = tray_account(live.demo(), known);
+        text.account = match known {
+            Some(true) => TrayAccount::SignOut,
+            Some(false) | None => TrayAccount::SignIn,
+        };
         known
     } else {
         live.session()
@@ -65,14 +68,6 @@ pub fn tray_text(config: &Config, live: &LivePet, language: Language) -> MenuTex
         None => observed != ObservedCheck::SignedOut,
     };
     with_connect_status_in(text, config, &phase, observed, signed_in, language)
-}
-
-fn tray_account(demo: bool, signed_in: Option<bool>) -> TrayAccount {
-    match (demo, signed_in) {
-        (true, _) => TrayAccount::Hidden,
-        (false, Some(true)) => TrayAccount::SignOut,
-        (false, Some(false) | None) => TrayAccount::SignIn,
-    }
 }
 
 pub struct Tray {
@@ -144,7 +139,6 @@ fn build_menu(text: &MenuText, language: Language) -> Result<Menu, String> {
         TrayAccount::SignOut => {
             append_item(&menu, "sign-out", tr(language, Msg::MenuSignOut), true)?;
         }
-        TrayAccount::Hidden => {}
     }
     if let Some(status) = &text.status {
         append_item(&menu, "connect-status", status, false)?;
@@ -236,12 +230,6 @@ mod tests {
             assert_eq!(text.account, TrayAccount::SignIn);
             assert_eq!(text.status, None);
         }
-        live.set_demo(true);
-        assert_eq!(
-            tray_text(&config, &live, ENGLISH).account,
-            TrayAccount::SignIn,
-            "--demo keeps its old menu with the flag off"
-        );
     }
 
     #[test]
@@ -306,19 +294,6 @@ mod tests {
         assert_eq!(
             text.session_expiry.as_deref(),
             Some("Sessions last 5 min. Sign in again after they end.")
-        );
-    }
-
-    #[test]
-    fn demo_mode_offers_no_account_item_under_the_flag() {
-        let mut config = Config::default_for("UTC").unwrap();
-        config.set_feature(Feature::LaunchSignInWindow, true);
-        let live = LivePet::new(1.0);
-        live.set_demo(true);
-        live.set_signed_in(true);
-        assert_eq!(
-            tray_text(&config, &live, ENGLISH).account,
-            TrayAccount::Hidden
         );
     }
 }

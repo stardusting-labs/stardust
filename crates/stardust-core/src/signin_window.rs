@@ -80,8 +80,8 @@ pub enum LaunchWindow {
 }
 
 /// The launch rule. `--headless` and a machine with no display never reach it.
-pub fn opens_at_launch(flag: bool, demo: bool, session: SessionRead) -> LaunchWindow {
-    if !flag || demo {
+pub fn opens_at_launch(flag: bool, session: SessionRead) -> LaunchWindow {
+    if !flag {
         return LaunchWindow::None;
     }
     match session {
@@ -850,21 +850,15 @@ mod tests {
         let unreadable = SessionRead::Unreadable;
         for session in [usable, missing, unreadable] {
             assert_eq!(
-                opens_at_launch(false, false, session),
+                opens_at_launch(false, session),
                 LaunchWindow::None,
                 "flag off opens nothing"
             );
-            assert_eq!(
-                opens_at_launch(true, true, session),
-                LaunchWindow::None,
-                "--demo opens nothing"
-            );
-            assert_eq!(opens_at_launch(false, true, session), LaunchWindow::None);
         }
-        assert_eq!(opens_at_launch(true, false, usable), LaunchWindow::None);
-        assert_eq!(opens_at_launch(true, false, missing), LaunchWindow::SignIn);
+        assert_eq!(opens_at_launch(true, usable), LaunchWindow::None);
+        assert_eq!(opens_at_launch(true, missing), LaunchWindow::SignIn);
         assert_eq!(
-            opens_at_launch(true, false, unreadable),
+            opens_at_launch(true, unreadable),
             LaunchWindow::KeychainUnreadable
         );
     }
