@@ -1,4 +1,5 @@
 use crate::actions::{apply_menu, MenuEffect};
+use crate::browser;
 use crate::cli::{self, AutostartAction, CharacterAction, Command, FeatureAction};
 use crate::deliver;
 use crate::inbox::{Inbox, SignInUpdate, UiMsg};
@@ -10,8 +11,7 @@ use crate::tray::{tray_text, Tray};
 use crate::window::{self, RunError, Session};
 use chrono::{DateTime, Utc};
 use stardust_core::api::{
-    resolve_server_base, AlertItem, DesktopApi, DesktopStatus, MockOrbitClient, OrbitError,
-    DEFAULT_SERVER_BASE, ENV_SERVER_URL,
+    resolve_server_base, AlertItem, OrbitError, DEFAULT_SERVER_BASE, ENV_SERVER_URL,
 };
 use stardust_core::check::{
     jittered_retry_delay, note_anchor, note_success, perform_check, retry_delay, CheckKind,
@@ -50,22 +50,14 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), String
             print!("{}", cli::usage());
             Ok(())
         }
-        Command::Run {
-            config,
-            headless,
-            demo,
-        } => run_loop(config_path(config), headless, demo),
-        Command::CheckOnce { config, demo } => check_once(&config_path(config), demo),
+        Command::Run { config, headless } => run_loop(config_path(config), headless),
+        Command::CheckOnce { config } => check_once(&config_path(config)),
         Command::SignIn { config } => {
             let path = config_path(config);
             let loaded = load_or_create(&path)?;
             crate::signin::sign_in(&loaded)
         }
-        Command::SignOut { config, demo } => {
-            // Demo never touches the real keychain, whatever the flags say.
-            if demo_sign_out_refused(demo) {
-                return Err("demo mode does not sign out".to_string());
-            }
+        Command::SignOut { config } => {
             // An unreadable or missing config file signs out as before.
             let loaded = load_config(&config_path(config)).ok().flatten();
             crate::signin::sign_out(loaded.as_ref())
@@ -188,11 +180,6 @@ fn feature_lines(config: &Config, action: FeatureAction) -> Vec<String> {
     lines
 }
 
-/// `--demo` makes no use of a sign-in, so it must never delete a real one.
-fn demo_sign_out_refused(demo: bool) -> bool {
-    demo
-}
-
 fn config_path(config: Option<PathBuf>) -> PathBuf {
     config.unwrap_or_else(default_config_path)
 }
@@ -239,10 +226,10 @@ fn show_schedule(path: &Path, config: &Config) {
     println!("{}", text.next_check);
 }
 
-fn check_once(path: &Path, demo: bool) -> Result<(), String> {
+fn check_once(path: &Path) -> Result<(), String> {
     let loaded = load_or_create(path)?;
     let base = server_base_of(&loaded)?;
-    let backend = open_backend(demo, &base)?;
+    let backend = open_backend(&base)?;
     let config = Arc::new(Mutex::new(loaded));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -256,7 +243,6 @@ fn check_once(path: &Path, demo: bool) -> Result<(), String> {
         &LivePet::new(1.0),
         &mut Router::new(),
         &CheckKind::Manual,
-        !demo,
     ));
     for line in &signal.presentation.summary.lines {
         println!("{line}");
@@ -278,7 +264,7 @@ fn check_once(path: &Path, demo: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn run_loop(path: PathBuf, headless: bool, demo: bool) -> Result<(), String> {
+fn run_loop(path: PathBuf, headless: bool) -> Result<(), String> {
     let config = Arc::new(Mutex::new(load_or_create(&path)?));
     let inbox = Inbox::new();
     let manual = Arc::new(AtomicBool::new(false));
@@ -286,13 +272,12 @@ fn run_loop(path: PathBuf, headless: bool, demo: bool) -> Result<(), String> {
     let wake = Arc::new(tokio::sync::Notify::new());
     let tray = Rc::new(RefCell::new(None));
     let live = LivePet::new(1.0);
-    live.set_demo(demo);
     let routes_remote = config
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .features()
         .routes_remote();
-    if !demo && routes_remote {
+    if routes_remote {
         restore_delivery_log(&path, &live);
     }
     let scheduler = {
@@ -307,7 +292,7 @@ fn run_loop(path: PathBuf, headless: bool, demo: bool) -> Result<(), String> {
             let loaded = config.lock().unwrap_or_else(|err| err.into_inner());
             server_base_of(&loaded)?
         };
-        let backend = open_backend(demo, &base)?;
+        let backend = open_backend(&base)?;
         thread::Builder::new()
             .name("stardust-schedule".to_string())
             .spawn(move || {
@@ -336,7 +321,6 @@ fn run_loop(path: PathBuf, headless: bool, demo: bool) -> Result<(), String> {
             wake: Arc::clone(&wake),
             tray: Rc::clone(&tray),
             live: live.clone(),
-            demo,
         };
         match window::run(session) {
             Ok(()) => {}
@@ -352,13 +336,6 @@ fn run_loop(path: PathBuf, headless: bool, demo: bool) -> Result<(), String> {
                 if tray.borrow().is_none() {
                     let loaded = config.lock().unwrap_or_else(|err| err.into_inner());
                     let language = loaded.effective_language();
-                    // The window did not get far enough to read the keychain.
-                    // Demo mode needs no look; otherwise the connection line
-                    // waits for the first check rather than open a keychain
-                    // session just for it.
-                    if sign_in_on_timer && demo {
-                        live.set_signed_in(true);
-                    }
                     let text = tray_text(&loaded, &live, language);
                     let glyph = glyph_for(&loaded, live.observed());
                     drop(loaded);
@@ -472,7 +449,7 @@ struct ScheduleJob {
     wake: Arc<tokio::sync::Notify>,
     inbox: Inbox,
     live: LivePet,
-    backend: Backend,
+    backend: HttpOrbitClient,
     /// `--headless`: no tray and no window, so nothing could show a sign-in.
     headless: bool,
 }
@@ -500,14 +477,9 @@ fn scheduler_thread(job: ScheduleJob) {
         }
     };
     let tokens = KeychainTokenStore::new();
-    let require_token = matches!(backend, Backend::Live(_));
     let mut router = Router::new();
     let mut flow: Option<DeviceFlow> = None;
-    if require_token
-        && !headless
-        && first_run_connect(&config)
-        && matches!(tokens.load(Utc::now()), Ok(None))
-    {
+    if !headless && first_run_connect(&config) && matches!(tokens.load(Utc::now()), Ok(None)) {
         live.request_connect();
     }
     runtime.block_on(async move {
@@ -517,7 +489,7 @@ fn scheduler_thread(job: ScheduleJob) {
         let mut planned: Option<(Instant, Planned)> = None;
         loop {
             if quit.load(Ordering::SeqCst) {
-                finish_sign_out_on_quit(&backend, &config, &tokens, &live);
+                finish_sign_out_on_quit(&config, &tokens, &live);
                 break;
             }
             run_requests(&backend, &config, &path, &tokens, &live, &inbox, &mut flow);
@@ -530,7 +502,6 @@ fn scheduler_thread(job: ScheduleJob) {
                     &live,
                     &mut router,
                     &CheckKind::Manual,
-                    require_token,
                 )
                 .await;
                 failures = next_failures(failures, signal.soften);
@@ -572,17 +543,8 @@ fn scheduler_thread(job: ScheduleJob) {
                 slot: slot.at,
                 source: slot.source,
             };
-            let signal = run_check(
-                &backend,
-                &config,
-                &path,
-                &tokens,
-                &live,
-                &mut router,
-                &kind,
-                require_token,
-            )
-            .await;
+            let signal =
+                run_check(&backend, &config, &path, &tokens, &live, &mut router, &kind).await;
             failures = next_failures(failures, signal.soften);
             publish(&inbox, &tokens, &mut router, signal, &config, &path, &live);
         }
@@ -753,9 +715,6 @@ fn timer_request_with(
         }
     }
     if features.launch_sign_in_window {
-        if live.demo() {
-            return None;
-        }
         return match id {
             "sign-in" => {
                 let read = read_session();
@@ -796,7 +755,7 @@ fn timer_request_with(
 /// Requests from the tray and the settings window, carried out on the check
 /// timer so no other thread does network work.
 fn run_requests<S: TokenStore + SecretStore>(
-    backend: &Backend,
+    backend: &HttpOrbitClient,
     config: &Mutex<Config>,
     path: &Path,
     tokens: &S,
@@ -812,7 +771,7 @@ fn run_requests<S: TokenStore + SecretStore>(
             .effects
             .contains(&stardust_core::session_state::SessionEffect::ClearSavedToken);
     }
-    if clear_token && !live.demo() {
+    if clear_token {
         finish_sign_out(tokens);
     }
     if signed_out {
@@ -835,9 +794,7 @@ fn run_requests<S: TokenStore + SecretStore>(
     }
     if let Some(attempt) = requests.connect {
         if flow.is_none() {
-            if let Backend::Live(client) = backend {
-                start_flow(client, config, live, inbox, flow, attempt);
-            }
+            start_flow(backend, config, live, inbox, flow, attempt);
         }
     }
     let tests = live.take_tests();
@@ -850,18 +807,13 @@ fn run_requests<S: TokenStore + SecretStore>(
 /// The tray already said signed out, so delete any record the check saved.
 /// Only under the launch sign-in window flag; the other flags keep what they
 /// do today.
-fn finish_sign_out_on_quit(
-    _backend: &Backend,
-    config: &Mutex<Config>,
-    tokens: &dyn TokenStore,
-    live: &LivePet,
-) {
+fn finish_sign_out_on_quit(config: &Mutex<Config>, tokens: &dyn TokenStore, live: &LivePet) {
     let window_flag = config
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .features()
         .launch_sign_in_window;
-    if !window_flag || live.demo() {
+    if !window_flag {
         return;
     }
     if live.take_sign_out().is_some() {
@@ -932,9 +884,7 @@ fn start_flow(
             // https on the configured host only. Detached, so a browser that
             // stays in the foreground does not hold up the check timer.
             if let Some(url) = started.verification_url() {
-                if let Err(err) = open::that_detached(url) {
-                    eprintln!("stardust: could not open the browser: {err}");
-                }
+                let _ = browser::open_detached(url);
             }
             *flow = Some(started);
         }
@@ -957,17 +907,13 @@ fn start_flow(
 
 /// One device-token poll, when it is due.
 fn step_flow(
-    backend: &Backend,
+    client: &HttpOrbitClient,
     tokens: &dyn TokenStore,
     live: &LivePet,
     inbox: &Inbox,
     flow: &mut Option<DeviceFlow>,
     now: Instant,
 ) {
-    let Backend::Live(client) = backend else {
-        *flow = None;
-        return;
-    };
     let Some(current) = flow.as_mut() else {
         return;
     };
@@ -1214,14 +1160,13 @@ impl PendingPosts {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_check<S: TokenStore + SecretStore>(
-    client: &Backend,
+    client: &HttpOrbitClient,
     config: &Mutex<Config>,
     path: &Path,
     tokens: &S,
     live: &LivePet,
     router: &mut Router,
     kind: &CheckKind,
-    require_token: bool,
 ) -> CheckSignal {
     let now = Utc::now();
     let (schedule, server_base) = {
@@ -1230,31 +1175,27 @@ async fn run_check<S: TokenStore + SecretStore>(
             .unwrap_or_else(|_| stardust_core::api::DEFAULT_SERVER_BASE.to_string());
         (loaded.schedule().clone(), server_base)
     };
-    let token = if require_token {
-        match current_access(tokens, now, false) {
-            Access::Ready { token } => {
-                live.apply_session(
-                    SessionEvent::ExistingToken {
-                        expires_at: token.expires_at(),
-                    },
-                    now,
-                );
-                Some(token)
-            }
-            Access::SignedOut => {
-                return soft_signal(
-                    config,
-                    path,
-                    live,
-                    kind,
-                    &server_base,
-                    Notice::SignedOut,
-                    false,
-                );
-            }
+    let token = match current_access(tokens, now, false) {
+        Access::Ready { token } => {
+            live.apply_session(
+                SessionEvent::ExistingToken {
+                    expires_at: token.expires_at(),
+                },
+                now,
+            );
+            Some(token)
         }
-    } else {
-        None
+        Access::SignedOut => {
+            return soft_signal(
+                config,
+                path,
+                live,
+                kind,
+                &server_base,
+                Notice::SignedOut,
+                false,
+            );
+        }
     };
     let access_token = token
         .as_ref()
@@ -1284,16 +1225,11 @@ async fn run_check<S: TokenStore + SecretStore>(
                 item_count,
                 high_severity,
             });
-            if !require_token && live.session().is_none() {
-                // A live check already adopted its bearer above. A demo or
-                // mock check has none; only establish its initial session,
-                // never replace a sign-in that is already running.
-                live.set_signed_in(true);
-            }
             let local = now.with_timezone(&schedule.timezone());
             let quiet = schedule.is_quiet_at(local);
             let manual = matches!(kind, CheckKind::Manual);
             let interval_minutes = schedule.interval_minutes().unwrap_or(1440);
+            let mut presentation = outcome.presentation;
             let summary_only: Vec<IntegrationRecord>;
             let summary_records: &[IntegrationRecord] = if panel_on {
                 // What consent states holds only for the per-alert posts.
@@ -1316,7 +1252,6 @@ async fn run_check<S: TokenStore + SecretStore>(
                     server_base: &server_base,
                 },
             );
-            let mut presentation = outcome.presentation;
             let mut posts = None;
             if !routing_on && !panel_on {
                 deliver::deliver(&notes);
@@ -1477,38 +1412,8 @@ fn server_base_of(config: &Config) -> Result<String, String> {
     .map_err(|err| err.to_string())
 }
 
-fn open_backend(demo: bool, base: &str) -> Result<Backend, String> {
-    if demo {
-        Ok(Backend::Demo(MockOrbitClient::example()))
-    } else {
-        Ok(Backend::Live(
-            HttpOrbitClient::new(base).map_err(|err| err.to_string())?,
-        ))
-    }
-}
-
-enum Backend {
-    Demo(MockOrbitClient),
-    Live(HttpOrbitClient),
-}
-
-impl DesktopApi for Backend {
-    async fn desktop_status(&self, access_token: &str) -> Result<DesktopStatus, OrbitError> {
-        match self {
-            Self::Demo(client) => client.desktop_status(access_token).await,
-            Self::Live(client) => client.desktop_status(access_token).await,
-        }
-    }
-
-    async fn desktop_alerts(
-        &self,
-        access_token: &str,
-    ) -> Result<stardust_core::api::AlertsPage, OrbitError> {
-        match self {
-            Self::Demo(client) => client.desktop_alerts(access_token).await,
-            Self::Live(client) => client.desktop_alerts(access_token).await,
-        }
-    }
+fn open_backend(base: &str) -> Result<HttpOrbitClient, String> {
+    HttpOrbitClient::new(base).map_err(|err| err.to_string())
 }
 
 fn glyph_for(config: &Config, observed: ObservedCheck) -> stardust_core::pet::TrayGlyph {
@@ -1575,9 +1480,9 @@ fn print_lines(lines: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::{
-        delivery_journal, demo_sign_out_refused, finish_sign_out_on_quit, first_run_connect,
-        open_backend, plan_next, run_check, run_requests, soft_signal, start_flow, step_flow,
-        timer_request, timer_request_with, Backend, TimerRequest,
+        delivery_journal, finish_sign_out_on_quit, first_run_connect, plan_next, run_check,
+        run_requests, soft_signal, start_flow, step_flow, timer_request, timer_request_with,
+        TimerRequest,
     };
     use crate::inbox::{Inbox, SignInUpdate, UiMsg};
     use crate::live::LivePet;
@@ -1592,7 +1497,6 @@ mod tests {
     use stardust_core::integrations::{SecretError, SecretStore};
     use stardust_core::pet::ObservedCheck;
     use stardust_core::policy::Notice;
-    use stardust_core::session_state::{SessionEvent, SessionState};
     use stardust_core::signin_window::{SessionRead, SignInEnd};
     use stardust_core::token::{MemoryTokenStore, StoredToken, TokenError, TokenStore};
     use std::path::Path;
@@ -1682,15 +1586,8 @@ mod tests {
         Mutex::new(config)
     }
 
-    fn backend(base: &str) -> Backend {
-        Backend::Live(HttpOrbitClient::with_timeout(base, Duration::from_secs(2)).unwrap())
-    }
-
-    fn client_of(backend: &Backend) -> &HttpOrbitClient {
-        match backend {
-            Backend::Live(client) => client,
-            Backend::Demo(_) => panic!("a live backend"),
-        }
+    fn backend(base: &str) -> HttpOrbitClient {
+        HttpOrbitClient::with_timeout(base, Duration::from_secs(2)).unwrap()
     }
 
     /// Everything waiting in the inbox, sign-in updates only.
@@ -2106,7 +2003,7 @@ mod tests {
         let requests = live.take_flow_requests();
         live.request_new_sign_in();
         start_flow(
-            client_of(&live_backend),
+            &live_backend,
             &config,
             &live,
             &inbox,
@@ -2271,13 +2168,6 @@ mod tests {
         assert!(
             timer_request_with(&config, &live, "check-now", &|| SessionRead::Missing).is_none()
         );
-        live.set_demo(true);
-        for id in ["sign-in", "sign-out"] {
-            assert!(
-                timer_request_with(&config, &live, id, &|| SessionRead::Missing).is_none(),
-                "{id}: --demo has no sign-in to touch"
-            );
-        }
     }
 
     #[test]
@@ -2345,41 +2235,6 @@ mod tests {
     }
 
     #[test]
-    fn a_demo_sign_out_ticket_never_clears_the_real_token() {
-        let orbit = server(|| (400, PENDING.to_string()));
-        let config = config_on(orbit.base(), &[Feature::LaunchSignInWindow]);
-        let backend = backend(orbit.base());
-        let (live, inbox, store) = (LivePet::new(1.0), Inbox::new(), TestStore::new());
-        let now = Utc::now();
-        live.set_demo(true);
-        live.queue_sign_out();
-        store
-            .store(
-                &StoredToken::issue("access-1", now + chrono::TimeDelta::seconds(100), now)
-                    .unwrap(),
-            )
-            .unwrap();
-        let mut flow = None;
-        run_requests(
-            &backend,
-            &config,
-            Path::new("/tmp/stardust-run-requests.json"),
-            &store,
-            &live,
-            &inbox,
-            &mut flow,
-        );
-        assert!(store.load(now).unwrap().is_some(), "the real token stays");
-        assert!(live.take_sign_out().is_none(), "the ticket was handled");
-        assert_eq!(
-            live.signed_in(),
-            Some(false),
-            "only the demo session changes"
-        );
-        assert_eq!(live.observed(), ObservedCheck::SignedOut);
-    }
-
-    #[test]
     fn sign_out_then_quit_still_deletes_under_the_flag_only() {
         for (features, finished) in [
             (&[Feature::LaunchSignInWindow][..], true),
@@ -2387,7 +2242,6 @@ mod tests {
         ] {
             let orbit = server(|| (400, PENDING.to_string()));
             let config = config_on(orbit.base(), features);
-            let backend = backend(orbit.base());
             let (live, store) = (LivePet::new(1.0), TestStore::new());
             let now = Utc::now();
             live.queue_sign_out();
@@ -2398,7 +2252,7 @@ mod tests {
                         .unwrap(),
                 )
                 .unwrap();
-            finish_sign_out_on_quit(&backend, &config, &store, &live);
+            finish_sign_out_on_quit(&config, &store, &live);
             assert_eq!(store.load(now).unwrap().is_none(), finished, "{features:?}");
             assert_eq!(orbit.count(PATH_DEVICE_CODE), 0);
             assert_eq!(orbit.count(PATH_DEVICE_TOKEN), 0);
@@ -2410,32 +2264,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn demo_sign_out_is_refused_for_every_feature_combination() {
-        assert!(demo_sign_out_refused(true));
-        assert!(!demo_sign_out_refused(false));
-    }
-
-    #[test]
-    fn demo_quit_never_deletes_a_real_token() {
-        let orbit = server(|| (400, PENDING.to_string()));
-        let config = config_on(orbit.base(), &[Feature::LaunchSignInWindow]);
-        let backend = backend(orbit.base());
-        let (live, store) = (LivePet::new(1.0), TestStore::new());
-        let now = Utc::now();
-        live.set_demo(true);
-        live.queue_sign_out();
-        store
-            .store(
-                &StoredToken::issue("access-1", now + chrono::TimeDelta::seconds(100), now)
-                    .unwrap(),
-            )
-            .unwrap();
-        finish_sign_out_on_quit(&backend, &config, &store, &live);
-        assert!(store.load(now).unwrap().is_some(), "the real token stays");
-        assert!(live.take_sign_out().is_some(), "the ticket is left alone");
-    }
-
     /// `scripts/mock_orbit.rs` on a free loopback port, for the life of the
     /// test process.
     fn script_mock(script: Script) -> String {
@@ -2443,38 +2271,6 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || serve_forever(&listener, script));
         base
-    }
-
-    #[test]
-    fn a_tokenless_check_does_not_replace_an_active_sign_in() {
-        let now = Utc::now();
-        let live = LivePet::new(1.0);
-        live.apply_session(SessionEvent::StartSignIn, now);
-        let config = config_on("http://127.0.0.1:1", &[]);
-        let backend = open_backend(true, "http://127.0.0.1:1").unwrap();
-        let store = TestStore::new();
-        let path = std::env::temp_dir()
-            .join(format!("stardust-test-{}", uuid::Uuid::new_v4()))
-            .join("config.json");
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        let signal = runtime.block_on(run_check(
-            &backend,
-            &config,
-            &path,
-            &store,
-            &live,
-            &mut stardust_core::route::Router::new(),
-            &CheckKind::Manual,
-            false,
-        ));
-        assert!(signal.publish);
-        assert_eq!(
-            live.session().map(|session| session.state()),
-            Some(SessionState::RequestingCode)
-        );
     }
 
     #[test]
@@ -2503,7 +2299,6 @@ mod tests {
             &live,
             &mut stardust_core::route::Router::new(),
             &CheckKind::Manual,
-            true,
         ));
         assert!(!signal.soften);
         assert!(signal.publish);
@@ -2554,7 +2349,6 @@ mod tests {
             &live,
             &mut stardust_core::route::Router::new(),
             &CheckKind::Manual,
-            true,
         ));
         assert!(signal.publish);
         assert!(matches!(

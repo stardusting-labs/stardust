@@ -198,7 +198,7 @@ pub trait DesktopApi: Send + Sync {
     ) -> impl Future<Output = Result<AlertsPage, OrbitError>> + Send;
 }
 
-/// Sample items for `--demo` and tests. This client does not open a socket.
+/// Sample items for tests. This client does not open a socket.
 #[derive(Debug)]
 pub struct MockOrbitClient {
     status: DesktopStatus,

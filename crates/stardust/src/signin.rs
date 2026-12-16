@@ -3,6 +3,7 @@
 //! The user code is printed or shown in the settings window. The device
 //! code and the access token are not. Tokens are stored in the OS keychain.
 
+use crate::browser;
 use crate::keychain::KeychainTokenStore;
 use crate::live::LivePet;
 use chrono::Utc;
@@ -75,7 +76,7 @@ pub fn sign_in_with(
     let origin = https_origin(&base);
     on_code(&started.user_code, url.as_deref(), origin.as_deref());
     if let Some(url) = &url {
-        let _ = open::that(url);
+        let _ = browser::open(url);
     }
     let approved = client
         .wait_for_device_token(&started.device_code, started.expires_in, started.interval)
@@ -164,9 +165,6 @@ pub fn adopt_session(live: &LivePet, read: SessionRead, now: chrono::DateTime<Ut
 /// A record that could not be deleted is an error, and nothing else changes,
 /// so the app does not claim to be signed out while the keychain holds one.
 pub fn begin_sign_out(tokens: &dyn TokenStore, live: &LivePet) -> Result<(), String> {
-    if live.demo() {
-        return Ok(());
-    }
     tokens.clear().map_err(|err| err.to_string())?;
     live.apply_session(SessionEvent::SignOut, Utc::now());
     live.queue_sign_out();
@@ -216,23 +214,6 @@ mod tests {
         assert!(requests.cancel, "a running sign-in is dropped");
         assert_eq!(requests.connect, None, "and one about to start never does");
         assert!(live.take_sign_out().is_some(), "the timer finishes it");
-    }
-
-    #[test]
-    fn demo_sign_out_never_touches_the_real_keychain() {
-        let now = Utc::now();
-        let store = MemoryTokenStore::new();
-        store
-            .store(&StoredToken::issue("access", now + TimeDelta::seconds(120), now).unwrap())
-            .unwrap();
-        let live = LivePet::new(1.0);
-        live.set_demo(true);
-        live.set_signed_in(true);
-        begin_sign_out(&store, &live).unwrap();
-        assert!(store.load(now).unwrap().is_some());
-        assert_eq!(live.signed_in(), Some(true));
-        assert!(live.take_sign_out().is_none());
-        assert!(!live.take_flow_requests().cancel);
     }
 
     #[test]

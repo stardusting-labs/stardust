@@ -18,8 +18,6 @@ pub enum TrayAccount {
     #[default]
     SignIn,
     SignOut,
-    /// `--demo` has no account to sign in or out of.
-    Hidden,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -7,6 +7,7 @@
 //! window is open. It ends only on Quit.
 
 use crate::actions::{apply_menu, MenuEffect};
+use crate::browser::{self, OpenOutcome};
 use crate::font::{self, Painter, Pen};
 use crate::inbox::{Inbox, SignInUpdate, UiMsg, Wake};
 use crate::keychain::KeychainTokenStore;
@@ -75,8 +76,6 @@ pub struct Session {
     pub wake: Arc<tokio::sync::Notify>,
     pub tray: Rc<RefCell<Option<Tray>>>,
     pub live: LivePet,
-    /// `--demo`: no sign-in.
-    pub demo: bool,
 }
 
 pub enum RunError {
@@ -196,18 +195,10 @@ pub fn run(session: Session) -> Result<(), RunError> {
         .unwrap_or_else(|err| err.into_inner())
         .features()
         .launch_sign_in_window;
-    let launch_session = (launch_window && !session.demo).then(crate::signin::session);
-    let read = if session.demo {
-        None
-    } else {
-        Some(launch_session.unwrap_or_else(crate::signin::session))
-    };
-    if let Some(read) = read {
-        crate::signin::adopt_session(&session.live, read, Utc::now());
-    } else {
-        session.live.set_signed_in(true);
-    }
-    let signed_in = session.demo || session.live.signed_in().unwrap_or(false);
+    let launch_session = launch_window.then(crate::signin::session);
+    let read = launch_session.unwrap_or_else(crate::signin::session);
+    crate::signin::adopt_session(&session.live, read, Utc::now());
+    let signed_in = session.live.signed_in().unwrap_or(false);
     let mut app = PopupApp {
         session,
         context,
@@ -317,10 +308,6 @@ impl PopupApp {
         if let Some(session) = &session {
             self.signed_in = session.is_signed_in();
             self.sign_in = sign_in_stage_for(Some(session), &self.session.live.phase());
-        }
-        if self.session.demo {
-            self.signed_in = true;
-            self.sign_in = SignInStage::Idle;
         }
     }
 
@@ -592,6 +579,12 @@ impl PopupApp {
         self.apply_settings(event_loop, action);
     }
 
+    fn request_settings_test(live: &LivePet, id: &str) -> bool {
+        live.record_delivery(id, Outcome::TestSending);
+        live.request_test(id);
+        true
+    }
+
     fn apply_settings(&mut self, event_loop: &ActiveEventLoop, action: SettingsAction) {
         match action {
             SettingsAction::None => return,
@@ -608,26 +601,24 @@ impl PopupApp {
                 self.sign_out_under_flag(event_loop);
             }
             SettingsAction::SignOut => {
-                if !self.session.demo {
-                    // A failed delete keeps the UI signed in: the keychain
-                    // still holds the token.
-                    if let Err(err) = crate::signin::clear_keychain_token() {
-                        eprintln!("stardust: could not sign out: {err}");
-                        self.show_sign_out_failed(event_loop);
-                        self.refresh_tray();
-                        return;
-                    }
-                    self.session
-                        .live
-                        .apply_session(SessionEvent::SignOut, Utc::now());
-                    if self.auto_sign_in() {
-                        // The check timer deletes again in case a running
-                        // check saved a new record.
-                        self.session.live.queue_sign_out();
-                        self.session.wake.notify_one();
-                    }
-                    self.session.live.set_observed(ObservedCheck::SignedOut);
+                // A failed delete keeps the UI signed in: the keychain
+                // still holds the token.
+                if let Err(err) = crate::signin::clear_keychain_token() {
+                    eprintln!("stardust: could not sign out: {err}");
+                    self.show_sign_out_failed(event_loop);
+                    self.refresh_tray();
+                    return;
                 }
+                self.session
+                    .live
+                    .apply_session(SessionEvent::SignOut, Utc::now());
+                if self.auto_sign_in() {
+                    // The check timer deletes again in case a running
+                    // check saved a new record.
+                    self.session.live.queue_sign_out();
+                    self.session.wake.notify_one();
+                }
+                self.session.live.set_observed(ObservedCheck::SignedOut);
                 self.sync_session_fields();
                 self.refresh_tray();
             }
@@ -657,10 +648,9 @@ impl PopupApp {
                 self.set_integration(&id, true, Some(&host));
             }
             SettingsAction::SendTest { id } => {
-                // Posted from the check timer, like every alert.
-                self.session.live.record_delivery(&id, Outcome::TestSending);
-                self.session.live.request_test(&id);
-                self.session.wake.notify_one();
+                if Self::request_settings_test(&self.session.live, &id) {
+                    self.session.wake.notify_one();
+                }
             }
         }
         self.redraw_settings();
@@ -701,9 +691,6 @@ impl PopupApp {
     /// sign-in window on. Looks in the keychain first, so a sign-in made in a
     /// terminal shows as signed in rather than starting another one.
     fn sign_in_from_menu(&mut self, event_loop: &ActiveEventLoop) {
-        if self.session.demo {
-            return;
-        }
         if let Some(window) = self.sign_in_window.as_ref() {
             window.surface.window().focus_window();
             return;
@@ -890,10 +877,8 @@ impl PopupApp {
             SignInAction::None => return,
             SignInAction::Moved => {}
             SignInAction::Open(url) => {
-                // Detached, so a browser that stays in the foreground does
-                // not hold up the window.
-                if let Err(err) = open::that_detached(&url) {
-                    eprintln!("stardust: could not open the browser: {err}");
+                let outcome = browser::open_detached(&url);
+                if outcome != OpenOutcome::Opened {
                     if let Some(window) = self.sign_in_window.as_mut() {
                         window.model.note_browser_failed();
                     }
@@ -1001,12 +986,8 @@ impl PopupApp {
     }
 
     /// Sign out from the tray or the settings window with the launch sign-in
-    /// window on. Immediate, like the settings row has always been. `--demo`
-    /// has no sign-in to touch.
+    /// window on. Immediate, like the settings row has always been.
     fn sign_out_under_flag(&mut self, event_loop: &ActiveEventLoop) {
-        if self.session.demo {
-            return;
-        }
         match crate::signin::begin_sign_out(&KeychainTokenStore::new(), &self.session.live) {
             Ok(()) => {
                 self.session.wake.notify_one();
@@ -1042,7 +1023,7 @@ impl PopupApp {
     }
 
     fn start_sign_in(&mut self) {
-        if self.session.demo || self.sign_in_running {
+        if self.sign_in_running {
             return;
         }
         if self.auto_sign_in() {
@@ -1262,6 +1243,29 @@ impl PopupApp {
         }
     }
 
+    fn open_bubble_link(&mut self) {
+        let Some(presentation) = self
+            .bubble
+            .as_ref()
+            .map(|bubble| bubble.presentation.clone())
+        else {
+            return;
+        };
+        if presentation.summary.details_url.is_empty() {
+            self.bubble = None;
+            return;
+        }
+        {
+            let config = self
+                .session
+                .config
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let _ = open_details(&config, &presentation.summary.details_url);
+        }
+        self.bubble = None;
+    }
+
     fn drain(&mut self, event_loop: &ActiveEventLoop) {
         while self.failure.is_none() {
             let Some(message) = self.session.inbox.try_pop() else {
@@ -1463,7 +1467,7 @@ impl ApplicationHandler<Wake> for PopupApp {
                 .unwrap_or_else(|err| err.into_inner())
                 .onboarded();
             let session = self.launch_session.take().unwrap_or(SessionRead::Missing);
-            match opens_at_launch(self.launch_window_on(), self.session.demo, session) {
+            match opens_at_launch(self.launch_window_on(), session) {
                 LaunchWindow::None => {
                     if !onboarded {
                         self.open_settings(event_loop, true);
@@ -1580,15 +1584,7 @@ impl ApplicationHandler<Wake> for PopupApp {
                 ..
             } => {
                 if self.bubble_id() == Some(id) && state == ElementState::Pressed {
-                    if let Some(bubble) = self.bubble.as_ref() {
-                        let config = self
-                            .session
-                            .config
-                            .lock()
-                            .unwrap_or_else(|err| err.into_inner());
-                        open_details(&config, &bubble.presentation.summary.details_url);
-                    }
-                    self.bubble = None;
+                    self.open_bubble_link();
                 }
                 if self.character_id() == Some(id) {
                     match state {
@@ -1830,17 +1826,17 @@ fn corner_outside(x: u32, y: u32, width: u32, height: u32, radius: u32) -> bool 
     dx * dx + dy * dy > (radius as i32) * (radius as i32)
 }
 
-fn open_details(config: &stardust_core::config::Config, url: &str) {
+fn open_details(config: &stardust_core::config::Config, url: &str) -> OpenOutcome {
     let Ok(base) = resolve_server_base(
         config.server_base_url(),
         std::env::var(ENV_SERVER_URL).ok().as_deref(),
     ) else {
-        return;
+        return OpenOutcome::Failed;
     };
     if is_allowed_https_url(&base, url) {
-        if let Err(err) = open::that(url) {
-            eprintln!("stardust: could not open the workspace: {err}");
-        }
+        browser::open(url)
+    } else {
+        OpenOutcome::Failed
     }
 }
 
@@ -1980,14 +1976,16 @@ fn draw_sign_in(
 #[cfg(test)]
 mod tests {
     use super::{
-        centered, draw_sign_in, line_at, settings_size, sign_in_stage_for, LINE_GAP,
+        centered, draw_sign_in, line_at, settings_size, sign_in_stage_for, PopupApp, LINE_GAP,
         SETTINGS_COLUMNS,
     };
     use crate::font::{Painter, CELL_H, PAD};
+    use crate::live::LivePet;
     use stardust_core::a11y::{
         SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL, SETTINGS_FOCUS_TEXT, SETTINGS_TEXT,
     };
     use stardust_core::connect::{FlowPhase, IssuedCode};
+    use stardust_core::delivery::Outcome;
     use stardust_core::i18n::Language;
     use stardust_core::position::{ScreenPoint, ScreenRect};
     use stardust_core::session_state::{Session, SessionEvent};
@@ -2013,6 +2011,15 @@ mod tests {
         let lines = model.lines(now, Language::English);
         draw_sign_in(&mut buffer, width, height, &Painter::new(), &lines, scale);
         (buffer, width, height)
+    }
+
+    #[test]
+    fn a_settings_send_test_is_queued() {
+        let live = LivePet::new(1.0);
+
+        assert!(PopupApp::request_settings_test(&live, "ops"));
+        assert_eq!(live.take_tests(), ["ops".to_string()]);
+        assert_eq!(live.delivery().get("ops"), Some(Outcome::TestSending));
     }
 
     #[test]

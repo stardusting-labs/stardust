@@ -66,18 +66,15 @@ pub enum Command {
     Run {
         config: Option<PathBuf>,
         headless: bool,
-        demo: bool,
     },
     CheckOnce {
         config: Option<PathBuf>,
-        demo: bool,
     },
     SignIn {
         config: Option<PathBuf>,
     },
     SignOut {
         config: Option<PathBuf>,
-        demo: bool,
     },
     Feature {
         config: Option<PathBuf>,
@@ -119,8 +116,8 @@ pub fn usage() -> String {
 Stardust shows ORBIT check results on a schedule you set.
 
 Usage:
-  stardust [--config PATH] [--headless] [--demo]
-  stardust [--config PATH] [--demo] --check-once
+  stardust [--config PATH] [--headless]
+  stardust [--config PATH] --check-once
   stardust [--config PATH] sign-in
   stardust [--config PATH] sign-out
   stardust autostart on|off|status
@@ -167,7 +164,6 @@ Set server_base_url in the config file, or STARDUST_SERVER_URL, to use another s
 An ORBIT sign-in lasts at most 5 minutes. Sign in again after it expires.
 Settings and sign-in are also in the tray menu. The first start opens the settings window.
 autostart on starts Stardust when you log in. It is off until you turn it on.
---demo uses sample items and does not contact ORBIT.
 
 KIND is slack, teams, json, discord, pagerduty, orbit-mcp, or slack-mcp.
 Every integration stays off until enable. A destination URL, signing secret, routing key, and access token stay in the system keychain.
@@ -197,7 +193,6 @@ pub fn parse(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Command,
     let mut config = None;
     let mut headless = false;
     let mut check_once = false;
-    let mut demo = false;
     while index < args.len() {
         let arg = args[index].as_str();
         if arg == "--config" {
@@ -219,11 +214,6 @@ pub fn parse(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Command,
             index += 1;
             continue;
         }
-        if arg == "--demo" {
-            demo = true;
-            index += 1;
-            continue;
-        }
         break;
     }
     if index >= args.len() {
@@ -231,13 +221,9 @@ pub fn parse(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Command,
             return Err("choose --check-once or --headless".to_string());
         }
         if check_once {
-            return Ok(Command::CheckOnce { config, demo });
+            return Ok(Command::CheckOnce { config });
         }
-        return Ok(Command::Run {
-            config,
-            headless,
-            demo,
-        });
+        return Ok(Command::Run { config, headless });
     }
     if headless || check_once {
         return Err(
@@ -251,9 +237,6 @@ pub fn parse(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Command,
         "integration" => parse_integration(&args, index + 1, config),
         "feature" => parse_feature(&args, index + 1, config),
         "sign-in" => {
-            if demo {
-                return Err("demo mode does not sign in".to_string());
-            }
             if index + 1 != args.len() {
                 return Err("sign-in takes no further arguments".to_string());
             }
@@ -263,7 +246,7 @@ pub fn parse(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Command,
             if index + 1 != args.len() {
                 return Err("sign-out takes no further arguments".to_string());
             }
-            Ok(Command::SignOut { config, demo })
+            Ok(Command::SignOut { config })
         }
         "autostart" => {
             let action = match args.get(index + 1).map(String::as_str) {
@@ -774,7 +757,6 @@ mod tests {
         assert!(parse(["language", "en"]).is_err());
         assert_eq!(find_disallowed_copy(&usage()), None);
         assert!(parse(["--demo", "sign-in"]).is_err());
-        assert!(parse(["--demo", "--check-once"]).is_ok());
         assert!(!usage().to_ascii_lowercase().contains("chat"));
     }
 
@@ -846,15 +828,9 @@ mod tests {
         }
         assert!(matches!(
             parse(["--config", "/tmp/s.json", "sign-out"]).unwrap(),
-            Command::SignOut {
-                config: Some(_),
-                demo: false
-            }
+            Command::SignOut { config: Some(_) }
         ));
-        assert!(matches!(
-            parse(["--demo", "sign-out"]).unwrap(),
-            Command::SignOut { demo: true, .. }
-        ));
+        assert!(parse(["--demo", "sign-out"]).is_err());
     }
 
     #[test]
