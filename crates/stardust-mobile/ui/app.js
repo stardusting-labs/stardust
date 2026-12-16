@@ -44,6 +44,9 @@ async function openWorkspace() {
   const timeout = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
 
   try {
+    // The browser hides the HTTP status of a no-cors response. Every HTTP
+    // response, including 4xx and 5xx, counts as reachable. A status check
+    // needs CORS support from the server.
     await fetch(APP_URL, {
       method: "HEAD",
       mode: "no-cors",

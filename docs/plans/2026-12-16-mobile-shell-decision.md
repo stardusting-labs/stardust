@@ -50,8 +50,20 @@ Tauri wins on repository fit, production hosted-web-view semantics, and a defaul
 - Bridge: one typed request/response contract, with no token operation. The first contract exposes shell information and an external-link request. No raw Android JavaScript interface, no wildcard command permission, and no token in logs.
 - Sign-in: the web product owns the first-party session cookie. Third-party OAuth uses the system browser. The shell never receives an access token in its bridge or log output.
 - Offline/error: bundled local screen with Retry and an Open HelloOrbit action. Do not cache assistant pages or show a token in an error.
+- Reachability: a network failure, a timeout, or an aborted request shows the offline screen. The browser hides the HTTP status of a `no-cors` response, so the shell cannot read it. Every HTTP response, including 4xx and 5xx, therefore counts as reachable. A status-aware probe needs a CORS-readable response and a supporting server change. Do not change the server in this shell task. Keep the timeout and abort behavior.
 - Flags: `mobile-shell` is off by default. Remote push is not implemented until its server contract and review exist.
 - Not in scope: store accounts, signing, upload, production changes, or a new SQL migration.
+
+## Linux advisory record
+
+Date: 2026-12-16
+
+The default-off `mobile-shell` feature adds two advisories to the Linux Tauri GTK/WebKit graph:
+
+- `glib 0.18.5`, `RUSTSEC-2024-0429`: unsound `VariantStrIter` iterator implementations.
+- `proc-macro-error 1.0.4`, `RUSTSEC-2024-0370`: an unmaintained build dependency.
+
+Both are present only in the `x86_64-unknown-linux-gnu` graph. They are absent from the Android and iOS graphs and from the separate `stardust` desktop package. No `VariantStrIter` call path was demonstrated. Track Tauri and GTK updates that remove these warnings. Keep the warnings visible. This record adds no audit ignore.
 
 ## Decision record
 
