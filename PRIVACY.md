@@ -9,7 +9,7 @@ Stored on this computer:
 - The config file holds the schedule, character position, skin, size, whether the first settings window was closed, integration ids and public hosts, the last checked time, and an optional server address. An older alerts cursor, if one is still in the file, is cleared and is not sent. The file does not hold the access token.
 - The OS keychain holds the ORBIT access token and, only if you turn an integration on, that integration's destination URL, signing secret, or access token.
 
-Network calls, when you are not in `--demo`:
+Network calls:
 
 - `POST /api/pqc/v1/account/device/code` and `POST /api/pqc/v1/account/device/token` during sign-in.
 - `GET /api/pqc/v1/desktop/status` and `GET /api/pqc/v1/desktop/alerts` on each check, with the keychain token as a bearer header. A 404 with an empty body means those routes are turned off. The alerts response is the current list, with no cursor.

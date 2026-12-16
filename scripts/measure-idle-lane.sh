@@ -14,11 +14,6 @@
 #   signed-in-mock  device sign-in against scripts/mock_orbit.rs, 1m checks
 #   after-flags-on  AFTER only; signed in when possible, with auto-sign-in,
 #                   jittered-backoff, and routing turned on
-#   demo-1m         --demo with 1m checks: sample items every minute through
-#                   the same check, bubble, and routing code, no keychain.
-#                   Stands in for signed-in-mock where no keychain exists.
-#   demo-1m-flags   AFTER only; demo-1m with the three features on, compared
-#                   with the demo-1m BEFORE run
 #
 # Each scenario runs RUNS times (default 3), each with a fresh config, and
 # keeps the median of the run medians: one run can land a few hundred KiB
@@ -73,7 +68,6 @@ app_child=""
 mock_pid=""
 mock_port=""
 signed_in_bin=""
-run_extra=()
 run_seq=0
 
 stop_app() {
@@ -201,11 +195,11 @@ count_requests() {
 launch() {
   if [[ "$1" == private ]] && command -v dbus-run-session >/dev/null 2>&1; then
     XDG_CONFIG_HOME="$run_xdg" STARDUST_SERVER_URL="$run_server" \
-      dbus-run-session -- "$run_bin" --config "$run_config" ${run_extra[@]+"${run_extra[@]}"} \
+      dbus-run-session -- "$run_bin" --config "$run_config" \
       >"$run_dir/stdout.txt" 2>"$run_dir/stderr.txt" &
   else
     XDG_CONFIG_HOME="$run_xdg" STARDUST_SERVER_URL="$run_server" \
-      "$run_bin" --config "$run_config" ${run_extra[@]+"${run_extra[@]}"} \
+      "$run_bin" --config "$run_config" \
       >"$run_dir/stdout.txt" 2>"$run_dir/stderr.txt" &
   fi
   app_wrapper=$!
@@ -247,7 +241,7 @@ finish_run() {
 }
 
 # measure SCENARIO SIDE BIN MODE
-#   MODE is signed-out, signed-in, flags-on, demo, or demo-flags.
+#   MODE is signed-out, signed-in, or flags-on.
 # Sets measured_kib (empty when there is no sample), measured_state (ok,
 # skipped, or failed), and measured_signed_in (yes or no).
 measure() {
@@ -261,21 +255,15 @@ measure() {
   measured_kib=""
   measured_state=failed
   measured_signed_in=no
-  run_extra=()
   mkdir -p "$run_xdg"
   printf '\n== %s %s\n' "$scenario" "$side"
 
-  if [[ "$mode" == signed-out || "$mode" == demo* ]]; then
+  if [[ "$mode" == signed-out ]]; then
     sign_out_quietly
   fi
   run_cli schedule set --interval 24h --timezone UTC >/dev/null
   run_cli character hide >/dev/null
   run_cli character position 32 32 >/dev/null
-  if [[ "$mode" == demo* ]]; then
-    run_extra=(--demo)
-    # Sample items every minute, so a check lands in the idle window.
-    run_cli schedule set --interval 1m >/dev/null
-  fi
 
   if [[ "$mode" == signed-in || "$mode" == flags-on ]]; then
     if start_mock; then
@@ -316,7 +304,7 @@ measure() {
   fi
   measured_signed_in=$signed_in
 
-  if [[ "$mode" == flags-on || "$mode" == demo-flags ]]; then
+  if [[ "$mode" == flags-on ]]; then
     local flag
     for flag in auto-sign-in jittered-backoff routing; do
       if ! run_cli feature "$flag" on >"$run_dir/feature-$flag.txt" 2>&1; then
@@ -334,8 +322,6 @@ measure() {
 
   if [[ "$bus" == current ]]; then
     echo "signed in; launched on the current session bus"
-  elif [[ "$mode" == demo* ]]; then
-    echo "demo items every minute; launched under dbus-run-session when installed"
   elif command -v dbus-run-session >/dev/null 2>&1; then
     echo "signed out; launched under dbus-run-session"
   else
@@ -436,12 +422,6 @@ record signed-in-mock after
 measure_runs after-flags-on after "$after_bin" flags-on
 record after-flags-on after
 flags_signed_in=$measured_signed_in
-measure_runs demo-1m before "$before_bin" demo
-record demo-1m before
-measure_runs demo-1m after "$after_bin" demo
-record demo-1m after
-measure_runs demo-1m-flags after "$after_bin" demo-flags
-record demo-1m-flags after
 
 # after-flags-on is compared with the signed-in BEFORE run when it signed in
 # and that run has a sample, and with the signed-out BEFORE run otherwise.
@@ -489,10 +469,7 @@ printf "$row_format" scenario before_kib after_kib delta_kib delta_pct verdict
 table_row signed-out signed-out/before signed-out/after
 table_row signed-in-mock signed-in-mock/before signed-in-mock/after
 table_row after-flags-on "$flags_baseline/before" after-flags-on/after
-table_row demo-1m demo-1m/before demo-1m/after
-table_row demo-1m-flags demo-1m/before demo-1m-flags/after
 echo
 echo "after-flags-on before_kib is the $flags_baseline BEFORE run."
-echo "demo-1m-flags before_kib is the demo-1m BEFORE run."
 echo "OVERALL $overall"
 exit 0

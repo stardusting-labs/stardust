@@ -36,7 +36,6 @@ struct Inner {
     session_until: Option<DateTime<Utc>>,
     sign_in_window_open: bool,
     clear_token_requested: bool,
-    demo: bool,
 }
 
 /// What the check timer should do about the device sign-in on this tick. It
@@ -72,7 +71,6 @@ impl LivePet {
                 session_until: None,
                 sign_in_window_open: false,
                 clear_token_requested: false,
-                demo: false,
             })),
         }
     }
@@ -246,14 +244,6 @@ impl LivePet {
         inner.sign_in_window_open
             || inner.phase != FlowPhase::Idle
             || inner.session.as_ref().is_some_and(Session::is_active)
-    }
-
-    pub fn set_demo(&self, demo: bool) {
-        self.lock().demo = demo;
-    }
-
-    pub fn demo(&self) -> bool {
-        self.lock().demo
     }
 
     /// Ask the check timer to post the test message to integration `id`.
