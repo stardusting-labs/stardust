@@ -3,6 +3,7 @@
 //! The user code is printed or shown in the settings window. The device
 //! code and the access token are not. Tokens are stored in the OS keychain.
 
+use crate::browser;
 use crate::keychain::KeychainTokenStore;
 use crate::live::LivePet;
 use chrono::Utc;
@@ -75,7 +76,7 @@ pub fn sign_in_with(
     let origin = https_origin(&base);
     on_code(&started.user_code, url.as_deref(), origin.as_deref());
     if let Some(url) = &url {
-        let _ = open::that(url);
+        let _ = browser::open(url);
     }
     let approved = client
         .wait_for_device_token(&started.device_code, started.expires_in, started.interval)

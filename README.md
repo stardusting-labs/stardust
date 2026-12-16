@@ -158,29 +158,41 @@ An ORBIT access token is kept in the system keychain until the server expiry, an
 
 ## Integrations
 
-Every integration is off until you enable it. Slack, Teams, a signed JSON webhook, an ORBIT MCP client, and Slack MCP are the first catalog entries. Later entries can use the same on/off switch and keychain slots.
+Every integration is off until you enable it. The catalog has Slack, Teams, Discord, PagerDuty, a signed JSON webhook, an ORBIT MCP client, and Slack MCP.
 
-Slack, Teams, and JSON posts go out from the check that fills the speech bubble. A high-severity item is posted from that check, including during quiet hours. Other results are posted on a scheduled check outside quiet hours. There is no second poll. A schedule that has clock times and no interval reports 1440 minutes in the webhook field, because that field requires a minute count.
+Stardust sends from the check that fills the speech bubble. There is no second poll. With routing and the panel off, Slack, Teams, and the JSON webhook receive a summary post. Routing sends one message per new alert to Slack, Teams, Discord, and PagerDuty, and leaves the JSON webhook on summary posts. The panel routes all five kinds per alert and stops summary posts.
 
-The JSON body matches [ORBIT's outbound webhook event draft](https://github.com/stardusting-labs/rust-orbit/blob/main/docs/integrations/mcp-and-webhooks.md). That draft does not include an MCP server. The ORBIT MCP entry stays off until you save an https endpoint and a keychain bearer. `integration connect` then sends `initialize` and `tools/list`. Stardust does not invent tools and does not call one on a timer.
+By default, a high-severity item goes out from the check that sees it, including during quiet hours. `integration route ID --quiet-bypass off` turns that off for one destination. Other results wait for a scheduled check outside quiet hours. A schedule with clock times and no interval reports 1440 minutes in the webhook field, because that field requires a minute count.
 
-Slack MCP is optional. `integration oauth` signs in through Slack's hosted MCP at `https://mcp.slack.com/mcp` and stores the token in the keychain. Stardust does not call a send tool on its own. The Slack app client id is not bundled.
+The JSON body matches [ORBIT's outbound webhook event draft](https://github.com/stardusting-labs/rust-orbit/blob/main/docs/integrations/mcp-and-webhooks.md). That draft does not include an MCP server.
 
-Destination URLs, signing secrets, and access tokens are keychain items. The config file keeps the integration id, kind, on/off switch, a host name, a public MCP endpoint, and a public client id. Preview tenant and workspace ids are fixed until sign-in exists.
+The ORBIT MCP entry stays off until you save an https endpoint and a keychain bearer. `integration connect` sends `initialize` and `tools/list`. Stardust does not invent tools and does not call one on a timer.
+
+Slack MCP is optional. `integration oauth` opens Slack's authorization page with the `chat:write` scope and stores the access token and any refresh token in the keychain. `integration connect` sends `initialize` and `tools/list` to `https://mcp.slack.com/mcp`. Stardust does not call a send tool on its own. The Slack app client id is not bundled.
+
+Destination URLs, signing secrets, PagerDuty routing keys, and access or refresh tokens are keychain items. The config file keeps the integration id, kind, on/off switch, public host, public MCP endpoint, public client id, consent, and routing options. Preview tenant and workspace ids are fixed until sign-in exists.
+
+PagerDuty uses its US Events API endpoint unless you save the EU endpoint with `integration url`.
 
 ```text
 stardust integration list
 stardust integration add json ops
 stardust integration url ops https://helloorbit.app/hooks
 stardust integration enable ops
+stardust integration add discord alerts
+stardust integration add pagerduty oncall
+stardust integration key oncall -
 stardust integration add slack-mcp slack
 stardust integration oauth slack --client-id CLIENT_ID
 stardust integration connect slack
+stardust integration remove ops --yes
 ```
+
+`integration remove ID` asks before it removes the integration and its saved keychain secrets. `--yes` skips the question. If deletion fails, the config entry stays. Secrets already deleted are not restored.
 
 ### Integrations panel
 
-`stardust feature integrations-panel on` adds an Integrations page to the settings window and the tray. It is off until you turn it on. With it off, nothing above changes. Quit Stardust before you turn it on, or start it again afterwards: a running app keeps the features it started with and writes them back to the config file.
+`stardust feature integrations-panel on` adds an Integrations page to the settings window and the tray. It is off until you turn it on. With the panel off, summary and routing behavior is as above. Quit Stardust before you turn it on, or start it again afterwards: a running app keeps the features it started with and writes them back to the config file.
 
 The page lists each integration with its kind, name, on/off state, destination host, and last delivery result, and offers Send test. It never shows a full URL or a secret. Adding an integration and saving its destination still use `stardust integration`. The app picks up those changes at its next save or check.
 
@@ -192,9 +204,15 @@ An integration sends nothing until you accept what it sends, to that host. The p
 | PagerDuty | The same, plus the alert ID and ORBIT host. Your routing key goes with each post so PagerDuty accepts it |
 | JSON webhook | The same, plus the check time, alert ID, event ID, placeholder tenant and workspace IDs, and check interval. Each post is signed with your signing secret, which is not sent |
 
-With the panel on, alerts leave only as one message per alert through the router, which applies each integration's minimum severity, hourly limit, and quiet hours, retries a busy destination from a later check, and does not repeat what a destination already took. That includes the JSON webhook, so `integration route` works for it. The summary posts stop, and the `routing` feature no longer has to be on for these posts; it still decides how the bubble behaves. The event ID stays the same for an alert at one severity, so a receiver can drop a repeat. A `Send test` post has the event type `stardust.test`.
+With routing or the panel on, the router applies each integration's minimum severity, hourly limit, and quiet hours. Stardust does not start a new delivery for an alert at one severity after that delivery ends. A retry is the same delivery. A higher severity is a new event. The event ID stays the same for an alert at one severity, so a JSON receiver can drop a repeat. A `Send test` post has the event type `stardust.test`. A PagerDuty test is a change event and does not open an incident.
 
-A destination that answers 404 or 410 is turned off, with a note on the page and one bubble. Other refusals leave it on and show on the page. The last result is kept in memory, so it starts empty after a restart. MCP integrations show "No alert delivery": no alert ever goes to them.
+Stardust keeps the last delivery result for each integration in `delivery-log.json` beside the config file, so it survives a restart. The log keeps alert receipts and up to 512 test and state records. It does not remove alert receipts automatically. It removes the oldest test and state records when the log holds 512 of them. Each record contains destination IDs, delivery IDs, kind, number of attempts, result and reason, timestamps, HTTP status, and severity. The log does not contain alert titles, destination URLs, payloads, signing secrets, routing keys, or access or refresh tokens.
+
+The router retries connection failures, timeouts, HTTP 408, 425, 429, and 5xx from later checks, up to five attempts. The first retry waits 60 seconds, and the wait doubles up to 30 minutes. Other refusals are not retried. An interrupted attempt is marked failed at the next start and is not repeated automatically.
+
+JSON retries for an alert at one severity keep the same event ID and `Orbit-Delivery` value. PagerDuty uses `orbit-` plus the alert ID as `dedup_key`. Slack, Teams, and Discord have no equivalent deduplication key. A retry after a lost response can duplicate a post there.
+
+With the panel on, a destination that answers 404 or 410 is turned off, with a note on the page and one bubble. Other refusals leave it on and show on the page. MCP integrations show "No alert delivery": no alert ever goes to them.
 
 A config file written with this feature on, or holding an accepted integration, does not load in a build from before this feature.
 
@@ -206,15 +224,18 @@ Stardust does not send telemetry.
 
 Stored on this computer:
 
-- The config file holds the schedule, character position, skin, size, whether the first settings window was closed, integration ids and public hosts, the last checked time, and an optional server address. An older alerts cursor, if one is still in the file, is cleared and is not sent. The file does not hold the access token.
-- The OS keychain holds the ORBIT access token and, only if you turn an integration on, that integration's destination URL, signing secret, or access token.
+- The config file holds the schedule, character position, skin, size, onboarding state, last checked time, and an optional server address. It also holds integration ids, public hosts and endpoints, public client ids, consent, and routing settings. An older alerts cursor, if one is still in the file, is cleared and is not sent. The file does not hold the access token.
+- The OS keychain holds the ORBIT access token and the integration secrets that you save: destination URLs, signing secrets, PagerDuty routing keys, and MCP or Slack OAuth tokens.
+- `delivery-log.json` sits beside the config file. The log keeps alert receipts and up to 512 test and state records. It does not remove alert receipts automatically. It removes the oldest test and state records when the log holds 512 of them. Each record contains destination and delivery IDs, delivery kind, number of attempts, result and reason, timestamps, HTTP status, and severity. The log does not contain alert titles, destination URLs, payloads, signing secrets, routing keys, or access or refresh tokens.
 
 Network calls:
 
 - `POST /api/pqc/v1/account/device/code` and `POST /api/pqc/v1/account/device/token` during sign-in.
 - `GET /api/pqc/v1/desktop/status` and `GET /api/pqc/v1/desktop/alerts` on each check, with the keychain token as a bearer header. A 404 with an empty body means those routes are turned off. The alerts response is the current list, with no cursor.
-- Optional Slack, Teams, JSON webhook, or MCP calls that you enable.
-- Opening your browser to an https page on the configured host when you click a bubble or start sign-in. With `launch-sign-in-window` on, the running app opens it for sign-in only when you choose Open ORBIT in browser. `stardust sign-in` in a terminal still opens it.
+- Optional summary or per-alert posts to Slack, Teams, Discord, PagerDuty, or a JSON webhook that you enable.
+- Optional calls to a saved ORBIT MCP endpoint or Slack MCP at `https://mcp.slack.com/mcp` when you run `integration connect`. Each uses the keychain token and sends `initialize` and `tools/list`. No MCP tool runs on a timer.
+- Optional Slack OAuth calls when you run `integration oauth`. Stardust opens Slack's authorization page with the `chat:write` scope, listens on a loopback address for the redirect, and sends the authorization code to `https://slack.com/api/oauth.v2.user.access`.
+- Opening your browser to an https page on the configured host when you click a bubble or start sign-in. With `launch-sign-in-window` on, the running app opens it for sign-in only when you choose Open ORBIT in browser. `stardust sign-in` in a terminal still opens it. Slack OAuth also opens its authorization page.
 
 With `launch-sign-in-window` on, Copy code places the user code on the OS clipboard when you choose it. The code is not a secret, and nothing else is copied.
 

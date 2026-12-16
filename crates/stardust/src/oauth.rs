@@ -3,6 +3,7 @@
 //! A loopback listener exists only while this command runs. The verifier and
 //! the resulting tokens stay in the keychain. The integration stays off.
 
+use crate::browser;
 use crate::deliver::https_post;
 use stardust_core::integrations::{secret_account, SecretSlot, SecretStore};
 use stardust_core::mcp::{
@@ -35,7 +36,7 @@ pub fn slack_sign_in(secrets: &dyn SecretStore, id: &str, client_id: &str) -> Re
     let url = slack_authorize_url(client_id, &redirect, &state, &challenge);
     println!("Waiting for Slack to redirect to {redirect}");
     println!("{url}");
-    let _ = open::that(&url);
+    let _ = browser::open(&url);
     let result = wait_for_code(&listener, &state);
     let _ = secrets.delete(&account);
     let code = result?;

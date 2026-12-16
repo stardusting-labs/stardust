@@ -1,4 +1,5 @@
 use crate::actions::{apply_menu, MenuEffect};
+use crate::browser;
 use crate::cli::{self, AutostartAction, CharacterAction, Command, FeatureAction};
 use crate::deliver;
 use crate::inbox::{Inbox, SignInUpdate, UiMsg};
@@ -883,9 +884,7 @@ fn start_flow(
             // https on the configured host only. Detached, so a browser that
             // stays in the foreground does not hold up the check timer.
             if let Some(url) = started.verification_url() {
-                if let Err(err) = open::that_detached(url) {
-                    eprintln!("stardust: could not open the browser: {err}");
-                }
+                let _ = browser::open_detached(url);
             }
             *flow = Some(started);
         }
@@ -1230,6 +1229,7 @@ async fn run_check<S: TokenStore + SecretStore>(
             let quiet = schedule.is_quiet_at(local);
             let manual = matches!(kind, CheckKind::Manual);
             let interval_minutes = schedule.interval_minutes().unwrap_or(1440);
+            let mut presentation = outcome.presentation;
             let summary_only: Vec<IntegrationRecord>;
             let summary_records: &[IntegrationRecord] = if panel_on {
                 // What consent states holds only for the per-alert posts.
@@ -1252,7 +1252,6 @@ async fn run_check<S: TokenStore + SecretStore>(
                     server_base: &server_base,
                 },
             );
-            let mut presentation = outcome.presentation;
             let mut posts = None;
             if !routing_on && !panel_on {
                 deliver::deliver(&notes);
