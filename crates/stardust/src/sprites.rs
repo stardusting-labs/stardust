@@ -107,6 +107,11 @@ pub fn render_pet(skin: PetSkin, pose: PetPose, scale: PetScale) -> RgbaImage {
     canvas
 }
 
+/// The plain character face, for account and sign-in artwork.
+pub fn pet_face(skin: PetSkin, pose: PetPose, edge_px: u32) -> RgbaImage {
+    resize_nearest(sources().pet(skin, pose), edge_px, edge_px)
+}
+
 pub fn tray_image(glyph: TrayGlyph, edge_px: u32) -> RgbaImage {
     let edge = tray_edge_for_px(edge_px);
     sources().tray.get(glyph, edge).clone()
@@ -202,6 +207,34 @@ fn scale_nearest(src: &RgbaImage, factor: u32) -> RgbaImage {
         let sy = y / factor;
         for x in 0..width {
             let sx = x / factor;
+            let from = ((sy * src.width + sx) * 4) as usize;
+            let to = ((y * width + x) * 4) as usize;
+            pixels[to..to + 4].copy_from_slice(&src.pixels[from..from + 4]);
+        }
+    }
+    RgbaImage {
+        width,
+        height,
+        pixels,
+    }
+}
+
+fn resize_nearest(src: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    if width == src.width && height == src.height {
+        return src.clone();
+    }
+    if width == 0 || height == 0 {
+        return RgbaImage {
+            width,
+            height,
+            pixels: Vec::new(),
+        };
+    }
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for y in 0..height {
+        let sy = (y * src.height / height).min(src.height.saturating_sub(1));
+        for x in 0..width {
+            let sx = (x * src.width / width).min(src.width.saturating_sub(1));
             let from = ((sy * src.width + sx) * 4) as usize;
             let to = ((y * width + x) * 4) as usize;
             pixels[to..to + 4].copy_from_slice(&src.pixels[from..from + 4]);

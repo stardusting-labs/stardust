@@ -12,6 +12,7 @@
 //! shows what it sends and asks. Neither page shows a URL or a secret: the
 //! view holds host names only.
 
+use crate::api::DEFAULT_SERVER_BASE;
 use crate::consent::{destination_host, has_valid_consent, what_is_sent, wrap};
 use crate::delivery::DeliveryBoard;
 use crate::i18n::{interval_label, tr, Language, Msg};
@@ -43,14 +44,13 @@ pub enum Row {
     Done,
 }
 
-pub const ROWS: [Row; 7] = [
+pub const ROWS: [Row; 6] = [
     Row::Account,
     Row::CheckEvery,
     Row::StartAtLogin,
     Row::ShowCharacter,
     Row::PetSkin,
     Row::PetSize,
-    Row::Done,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,6 +209,8 @@ pub enum LineKind {
     Info,
     Row(Row),
     Panel(PanelRow),
+    /// One value in an open choice list. The index is stable for clicks.
+    Choice(usize),
     Hint,
 }
 
@@ -216,7 +218,18 @@ pub enum LineKind {
 pub struct Line {
     pub kind: LineKind,
     pub text: String,
+    /// The row that keyboard focus and assistive technology belong to.
     pub focused: bool,
+    /// Draw the focus ring only after keyboard use, never after a mouse click.
+    pub show_focus: bool,
+}
+
+/// One entry in a choice list. The label is what the window draws and the
+/// action is what Enter or a click applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceOption {
+    pub label: String,
+    pub action: SettingsAction,
 }
 
 /// Which page the window shows.
@@ -234,6 +247,10 @@ enum Screen {
         focus: usize,
         on_accept: bool,
     },
+    Choice {
+        row: Row,
+        focus: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,6 +258,8 @@ pub struct SettingsModel {
     focus: Row,
     first_run: bool,
     screen: Screen,
+    /// Focus rings are for keyboard use only. A pointer action clears this.
+    show_focus: bool,
 }
 
 /// Rows shown for this view. The start-at-login row is left out where the
@@ -249,10 +268,14 @@ pub struct SettingsModel {
 pub fn visible_rows(view: &SettingsView) -> Vec<Row> {
     let mut rows: Vec<Row> = ROWS
         .into_iter()
-        .filter(|row| *row != Row::StartAtLogin || view.start_at_login_available)
+        .filter(|row| match row {
+            Row::CheckEvery => view.signed_in,
+            Row::StartAtLogin => view.start_at_login_available,
+            _ => true,
+        })
         .collect();
-    if view.panel.is_some() {
-        rows.insert(rows.len() - 1, Row::Integrations);
+    if view.signed_in && view.panel.is_some() {
+        rows.push(Row::Integrations);
     }
     rows
 }
@@ -263,11 +286,22 @@ impl SettingsModel {
             focus: Row::Account,
             first_run,
             screen: Screen::Main,
+            show_focus: false,
         }
     }
 
     pub fn focused(&self) -> Row {
         self.focus
+    }
+
+    pub fn show_focus(&self) -> bool {
+        self.show_focus
+    }
+
+    /// A pointer went down in the window, including on empty space. Keyboard
+    /// focus stays where it is, but its ring belongs to keyboard use only.
+    pub fn pointer_down(&mut self) {
+        self.show_focus = false;
     }
 
     /// Show the integrations page, from its row or the tray.
@@ -277,7 +311,7 @@ impl SettingsModel {
 
     /// The integrations or consent page is showing.
     pub fn in_panel(&self) -> bool {
-        self.screen != Screen::Main
+        matches!(self.screen, Screen::Panel { .. } | Screen::Consent { .. })
     }
 
     /// Which page is showing, as a value that changes when the page does.
@@ -288,6 +322,7 @@ impl SettingsModel {
             Screen::Main => (0, 0),
             Screen::Panel { page, .. } => (1, page),
             Screen::Consent { entry, .. } => (2, entry),
+            Screen::Choice { row, .. } => (3, row as usize),
         }
     }
 
@@ -462,7 +497,71 @@ impl SettingsModel {
         self.first_run
     }
 
+    fn open_choice(&mut self, row: Row, view: &SettingsView) -> SettingsAction {
+        let options = choice_options(row, view, Language::English);
+        if options.is_empty() {
+            return SettingsAction::None;
+        }
+        let current = options
+            .iter()
+            .position(|option| option.action == current_choice_action(row, view))
+            .unwrap_or(0);
+        self.screen = Screen::Choice {
+            row,
+            focus: current,
+        };
+        SettingsAction::Moved
+    }
+
+    fn choice_key(&mut self, key: Key, view: &SettingsView) -> SettingsAction {
+        let Screen::Choice { row, focus } = self.screen else {
+            return SettingsAction::None;
+        };
+        let options = choice_options(row, view, Language::English);
+        if options.is_empty() {
+            self.screen = Screen::Main;
+            return SettingsAction::Moved;
+        }
+        let last = options.len() - 1;
+        let focus = focus.min(last);
+        let moved_to = match key {
+            Key::Up | Key::BackTab | Key::Left => {
+                if focus == 0 {
+                    last
+                } else {
+                    focus - 1
+                }
+            }
+            Key::Down | Key::Tab | Key::Right => {
+                if focus == last {
+                    0
+                } else {
+                    focus + 1
+                }
+            }
+            Key::Home => 0,
+            Key::End => last,
+            Key::Escape => {
+                self.screen = Screen::Main;
+                return SettingsAction::Moved;
+            }
+            Key::Activate => {
+                self.screen = Screen::Main;
+                return options[focus].action.clone();
+            }
+        };
+        self.screen = Screen::Choice {
+            row,
+            focus: moved_to,
+        };
+        SettingsAction::Moved
+    }
+
     pub fn handle_key(&mut self, key: Key, view: &SettingsView) -> SettingsAction {
+        self.show_focus = true;
+        if let Screen::Choice { .. } = self.screen {
+            return self.choice_key(key, view);
+        }
         if self.screen != Screen::Main {
             let Some(panel) = view.panel.as_ref() else {
                 self.screen = Screen::Main;
@@ -470,13 +569,23 @@ impl SettingsModel {
             };
             return match self.screen {
                 Screen::Panel { page, focus } => self.panel_key(key, panel, page, focus),
-                _ => self.consent_key(key, panel),
+                Screen::Consent { .. } => self.consent_key(key, panel),
+                Screen::Choice { .. } | Screen::Main => SettingsAction::None,
             };
+        }
+        let rows = visible_rows(view);
+        if !rows.contains(&self.focus) {
+            self.focus = Row::Account;
         }
         match key {
             Key::Activate if self.focus == Row::Integrations => {
                 self.open_panel();
                 SettingsAction::Moved
+            }
+            Key::Activate
+                if matches!(self.focus, Row::CheckEvery | Row::PetSkin | Row::PetSize) =>
+            {
+                self.open_choice(self.focus, view)
             }
             Key::Up | Key::BackTab => self.move_focus(view, -1),
             Key::Down | Key::Tab => self.move_focus(view, 1),
@@ -485,11 +594,16 @@ impl SettingsModel {
                 SettingsAction::Moved
             }
             Key::End => {
-                self.focus = Row::Done;
+                self.focus = rows[rows.len() - 1];
                 SettingsAction::Moved
             }
             Key::Escape => SettingsAction::Close,
             Key::Activate => activate(self.focused(), view, true),
+            Key::Right | Key::Left
+                if matches!(self.focus, Row::CheckEvery | Row::PetSkin | Row::PetSize) =>
+            {
+                self.open_choice(self.focus, view)
+            }
             Key::Right => step(self.focused(), view, true),
             Key::Left => step(self.focused(), view, false),
         }
@@ -498,17 +612,38 @@ impl SettingsModel {
     /// A click on line `line_index` of [`SettingsModel::lines`] focuses that
     /// row and activates it. Other lines do nothing.
     pub fn click(&mut self, line_index: usize, view: &SettingsView) -> SettingsAction {
+        self.show_focus = false;
         let lines = self.lines(view, Language::English);
-        match lines.get(line_index).map(|line| line.kind) {
-            Some(LineKind::Row(row)) => {
+        let Some(kind) = lines.get(line_index).map(|line| line.kind) else {
+            return SettingsAction::None;
+        };
+        if let Screen::Choice { row, .. } = self.screen {
+            return match kind {
+                LineKind::Choice(index) => {
+                    self.screen = Screen::Main;
+                    choice_options(row, view, Language::English)
+                        .get(index)
+                        .map_or(SettingsAction::None, |option| option.action.clone())
+                }
+                _ => {
+                    self.screen = Screen::Main;
+                    SettingsAction::Moved
+                }
+            };
+        }
+        match kind {
+            LineKind::Row(row) => {
                 self.focus = row;
                 if row == Row::Integrations {
                     self.open_panel();
                     return SettingsAction::Moved;
                 }
+                if matches!(row, Row::CheckEvery | Row::PetSkin | Row::PetSize) {
+                    return self.open_choice(row, view);
+                }
                 activate(row, view, true)
             }
-            Some(LineKind::Panel(row)) => {
+            LineKind::Panel(row) => {
                 let Some(panel) = view.panel.as_ref() else {
                     return SettingsAction::None;
                 };
@@ -545,9 +680,11 @@ impl SettingsModel {
                             on_accept: row == PanelRow::Accept,
                         };
                     }
-                    Screen::Main => return SettingsAction::None,
+                    Screen::Main | Screen::Choice { .. } => return SettingsAction::None,
                 }
-                self.handle_key(Key::Activate, view)
+                let action = self.handle_key(Key::Activate, view);
+                self.show_focus = false;
+                action
             }
             _ => SettingsAction::None,
         }
@@ -558,10 +695,42 @@ impl SettingsModel {
         let panel = view.panel.as_ref().unwrap_or(&empty);
         match self.screen {
             Screen::Main => self.main_lines(view, language),
-            Screen::Panel { page, focus } => panel_lines(panel, page, focus, language),
+            Screen::Choice { row, focus } => {
+                let mut lines = self.main_lines(view, language);
+                // The open menu owns the only focus ring. The row keeps its
+                // logical focus for the return trip, but two rings at once
+                // make the current target hard to see.
+                for line in &mut lines {
+                    line.show_focus = false;
+                }
+                let options = choice_options(row, view, language);
+                let focus = focus.min(options.len().saturating_sub(1));
+                for (index, option) in options.iter().enumerate() {
+                    lines.push(Line {
+                        kind: LineKind::Choice(index),
+                        text: option.label.clone(),
+                        focused: index == focus,
+                        show_focus: self.show_focus && index == focus,
+                    });
+                }
+                lines
+            }
+            Screen::Panel { page, focus } => {
+                let mut lines = panel_lines(panel, page, focus, language);
+                for line in &mut lines {
+                    line.show_focus = line.focused && self.show_focus;
+                }
+                lines
+            }
             Screen::Consent {
                 entry, on_accept, ..
-            } => consent_lines(panel, entry, on_accept, language),
+            } => {
+                let mut lines = consent_lines(panel, entry, on_accept, language);
+                for line in &mut lines {
+                    line.show_focus = line.focused && self.show_focus;
+                }
+                lines
+            }
         }
     }
 
@@ -575,6 +744,7 @@ impl SettingsModel {
             kind: LineKind::Title,
             text: title.to_string(),
             focused: false,
+            show_focus: false,
         }];
         let status = match (&view.sign_in, view.signed_in) {
             (SignInStage::Requesting, _) => tr(language, Msg::SignInRequesting).to_string(),
@@ -587,17 +757,16 @@ impl SettingsModel {
             (SignInStage::Unavailable, _) => tr(language, Msg::SignInUnavailable).to_string(),
             (SignInStage::Expired, _) => tr(language, Msg::SignInExpired).to_string(),
             (SignInStage::Failed, _) => tr(language, Msg::SignInFailed).to_string(),
-            (SignInStage::Idle, true) => {
-                format!("{} - {}", tr(language, Msg::SignedIn), view.server_host)
-            }
+            (SignInStage::Idle, true) => account_status(language, Msg::SignedIn, &view.server_host),
             (SignInStage::Idle, false) => {
-                format!("{} - {}", tr(language, Msg::NotSignedIn), view.server_host)
+                account_status(language, Msg::NotSignedIn, &view.server_host)
             }
         };
         lines.push(Line {
             kind: LineKind::Info,
             text: status,
             focused: false,
+            show_focus: false,
         });
         lines.push(Line {
             kind: LineKind::Info,
@@ -606,6 +775,7 @@ impl SettingsModel {
                 .clone()
                 .unwrap_or_else(|| session_limit_note(language)),
             focused: false,
+            show_focus: false,
         });
         for row in visible_rows(view) {
             let focused = row == self.focused();
@@ -614,47 +784,84 @@ impl SettingsModel {
                 kind: LineKind::Row(row),
                 text: format!("{marker}{}", row_text(row, view, language)),
                 focused,
+                show_focus: focused && self.show_focus,
             });
         }
-        lines.push(Line {
-            kind: LineKind::Hint,
-            text: tr(language, Msg::KeysHint).to_string(),
-            focused: false,
-        });
         lines
     }
 
-    /// Short description of the focused row for the window title, which the
-    /// OS exposes to assistive technology.
+    /// Window title for the OS and assistive technology. It stays with the
+    /// app rather than repeating the page heading or naming the focused row.
+    /// The consent page keeps its payload text, without the question that is
+    /// already drawn as the heading.
     pub fn focus_label(&self, view: &SettingsView, language: Language) -> String {
-        if self.screen == Screen::Main {
-            return format!(
-                "{} - {}",
-                tr(language, Msg::SettingsTitle),
-                row_text(self.focused(), view, language)
-            );
+        // The product name is enough on ordinary pages. A page heading is
+        // already visible, and a focused control belongs to the page, not the
+        // task switcher.
+        let app = "Stardust";
+        if !matches!(self.screen, Screen::Consent { .. }) {
+            return app.to_string();
         }
         let lines = self.lines(view, language);
-        let settings = tr(language, Msg::SettingsTitle);
-        let Some(at) = lines.iter().position(|line| line.focused) else {
-            return settings.to_string();
-        };
-        let focused = lines[at].text.trim_start_matches("> ").trim();
-        if matches!(self.screen, Screen::Consent { .. }) {
-            // The consent page's wording has to reach a screen reader too.
-            let question: Vec<&str> = lines
-                .iter()
-                .filter(|line| matches!(line.kind, LineKind::Title | LineKind::Info))
-                .map(|line| line.text.as_str())
-                .collect();
-            return format!("{settings} - {} - {focused}", question.join(" "));
+        let payload: Vec<&str> = lines
+            .iter()
+            .filter(|line| line.kind == LineKind::Info)
+            .map(|line| line.text.as_str())
+            .collect();
+        if payload.is_empty() {
+            app.to_string()
+        } else {
+            format!("{app} - {}", payload.join(" "))
         }
-        match lines.get(at + 1) {
-            Some(next) if next.kind == LineKind::Info => {
-                format!("{settings} - {focused} - {}", next.text.trim())
-            }
-            _ => format!("{settings} - {focused}"),
-        }
+    }
+}
+
+fn choice_options(row: Row, _view: &SettingsView, language: Language) -> Vec<ChoiceOption> {
+    let option = |label: String, action: SettingsAction| ChoiceOption { label, action };
+    match row {
+        Row::CheckEvery => QUICK_PICK_MINUTES
+            .into_iter()
+            .map(|minutes| {
+                let label = match minutes {
+                    1 => "Every minute".to_string(),
+                    60 => "Every hour".to_string(),
+                    _ => format!("Every {}", interval_label(language, minutes)),
+                };
+                option(label, SettingsAction::SetInterval(minutes))
+            })
+            .collect(),
+        Row::PetSkin => PetSkin::ALL
+            .into_iter()
+            .map(|skin| {
+                let label = match skin {
+                    PetSkin::Astronaut => tr(language, Msg::SkinAstronaut),
+                    PetSkin::Star => tr(language, Msg::SkinStar),
+                };
+                option(label.to_string(), SettingsAction::SetSkin(skin))
+            })
+            .collect(),
+        Row::PetSize => PetScale::ALL
+            .into_iter()
+            .map(|scale| {
+                let label = match scale {
+                    PetScale::X2 => "Medium",
+                    PetScale::X3 => "Large",
+                };
+                option(label.to_string(), SettingsAction::SetScale(scale))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn current_choice_action(row: Row, view: &SettingsView) -> SettingsAction {
+    match row {
+        Row::CheckEvery => view
+            .interval_minutes
+            .map_or(SettingsAction::None, SettingsAction::SetInterval),
+        Row::PetSkin => SettingsAction::SetSkin(view.skin),
+        Row::PetSize => SettingsAction::SetScale(view.scale),
+        _ => SettingsAction::None,
     }
 }
 
@@ -710,6 +917,7 @@ fn plain(kind: LineKind, text: impl Into<String>) -> Line {
         kind,
         text: text.into(),
         focused: false,
+        show_focus: false,
     }
 }
 
@@ -719,6 +927,7 @@ fn panel_row(row: PanelRow, focused: bool, text: &str) -> Line {
         kind: LineKind::Panel(row),
         text: clip_line(format!("{marker}{text}")),
         focused,
+        show_focus: false,
     }
 }
 
@@ -736,6 +945,7 @@ fn panel_lines(panel: &PanelView, page: usize, focus: usize, language: Language)
     if panel.entries.is_empty() {
         lines.push(plain(LineKind::Info, tr(language, Msg::PanelEmpty)));
         lines.push(plain(LineKind::Info, tr(language, Msg::PanelAddHint)));
+        lines.push(plain(LineKind::Info, tr(language, Msg::PanelAddCommand)));
     } else if waiting {
         lines.push(plain(LineKind::Info, tr(language, Msg::PanelWaiting)));
     } else if unsaved {
@@ -790,8 +1000,12 @@ fn panel_lines(panel: &PanelView, page: usize, focus: usize, language: Language)
 
 /// The host name as consent-page lines, or `None` when it is too long to fit.
 fn consent_host_lines(entry: &PanelEntry) -> Option<Vec<String>> {
-    let lines = wrap(entry.host.as_deref()?, SETTINGS_COLUMNS);
-    (lines.len() <= CONSENT_HOST_LINES).then_some(lines)
+    let host = entry.host.as_deref()?;
+    let lines = wrap(host, SETTINGS_COLUMNS);
+    let first_sentence = format!("{} {host}.", tr(Language::English, Msg::ConsentGoesTo));
+    let sentence_lines = wrap(&first_sentence, SETTINGS_COLUMNS);
+    (lines.len() <= CONSENT_HOST_LINES && sentence_lines.len() <= CONSENT_HOST_LINES)
+        .then_some(lines)
 }
 
 fn consent_lines(
@@ -805,13 +1019,18 @@ fn consent_lines(
     };
     let mut lines = vec![plain(
         LineKind::Title,
-        clip_line(format!("Turn on {}?", shown.id)),
+        clip_line(format!(
+            "Send alerts to {} ({})?",
+            shown.kind.label(),
+            shown.id
+        )),
     )];
     let host_lines = consent_host_lines(shown);
-    if let Some(host_lines) = &host_lines {
-        lines.push(plain(LineKind::Info, tr(language, Msg::ConsentGoesTo)));
-        for line in host_lines {
-            lines.push(plain(LineKind::Info, line.as_str()));
+    if host_lines.is_some() {
+        let host = shown.host.as_deref().unwrap_or("");
+        let goes_to = format!("{} {host}.", tr(language, Msg::ConsentGoesTo));
+        for line in wrap(&goes_to, SETTINGS_COLUMNS) {
+            lines.push(plain(LineKind::Info, line));
         }
         for line in wrap(what_is_sent(shown.kind).unwrap_or(""), SETTINGS_COLUMNS) {
             lines.push(plain(LineKind::Info, line));
@@ -835,6 +1054,18 @@ fn consent_lines(
     ));
     lines.push(plain(LineKind::Hint, tr(language, Msg::PanelHint)));
     lines
+}
+
+fn account_status(language: Language, state: Msg, server_host: &str) -> String {
+    let state = tr(language, state);
+    let default_host = DEFAULT_SERVER_BASE
+        .strip_prefix("https://")
+        .unwrap_or(DEFAULT_SERVER_BASE);
+    if server_host == default_host {
+        state.to_string()
+    } else {
+        format!("{state} - {server_host}")
+    }
 }
 
 fn on_off(language: Language, value: bool) -> &'static str {
@@ -950,7 +1181,7 @@ fn step(row: Row, view: &SettingsView, forward: bool) -> SettingsAction {
 #[cfg(test)]
 mod tests {
     use super::{
-        Key, LineKind, Row, SettingsAction, SettingsModel, SettingsView, SignInStage, ROWS,
+        Key, Line, LineKind, Row, SettingsAction, SettingsModel, SettingsView, SignInStage, ROWS,
     };
     use crate::copy::find_disallowed_copy;
     use crate::i18n::Language;
@@ -973,27 +1204,57 @@ mod tests {
     }
 
     #[test]
+    fn account_status_names_only_a_server_that_is_not_the_default() {
+        let mut view = view();
+        let model = SettingsModel::new(false);
+        let status = model.lines(&view, Language::English);
+        assert!(status.iter().any(|line| line.text == "Not signed in"));
+
+        view.server_host = "eu.helloorbit.app".to_string();
+        let status = model.lines(&view, Language::English);
+        assert!(status
+            .iter()
+            .any(|line| line.text == "Not signed in - eu.helloorbit.app"));
+
+        view.signed_in = true;
+        let status = model.lines(&view, Language::English);
+        assert!(status
+            .iter()
+            .any(|line| line.text == "Signed in - eu.helloorbit.app"));
+
+        view.server_host = "helloorbit.app".to_string();
+        let status = model.lines(&view, Language::English);
+        assert!(status.iter().any(|line| line.text == "Signed in"));
+    }
+
+    #[test]
     fn every_row_is_reachable_and_changeable_with_the_keyboard_alone() {
-        let view = view();
+        let mut view = view();
+        view.signed_in = true;
         let mut model = SettingsModel::new(true);
         let mut seen = Vec::new();
         for _ in 0..ROWS.len() {
             seen.push(model.focused());
+            let opens_choice = matches!(
+                model.focused(),
+                Row::CheckEvery | Row::PetSkin | Row::PetSize
+            );
             let action = model.handle_key(Key::Activate, &view);
             assert_ne!(action, SettingsAction::None, "{:?}", model.focused());
+            if opens_choice {
+                assert_eq!(action, SettingsAction::Moved);
+                assert_eq!(model.handle_key(Key::Escape, &view), SettingsAction::Moved);
+            }
             assert_eq!(model.handle_key(Key::Tab, &view), SettingsAction::Moved);
         }
         assert_eq!(seen, ROWS);
         assert_eq!(model.focused(), Row::Account);
         model.handle_key(Key::BackTab, &view);
-        assert_eq!(model.focused(), Row::Done);
+        assert_eq!(model.focused(), Row::PetSize);
         model.handle_key(Key::Home, &view);
         assert_eq!(model.focused(), Row::Account);
         model.handle_key(Key::End, &view);
-        assert_eq!(
-            model.handle_key(Key::Activate, &view),
-            SettingsAction::Close
-        );
+        assert_eq!(model.focused(), Row::PetSize);
         assert_eq!(model.handle_key(Key::Escape, &view), SettingsAction::Close);
     }
 
@@ -1018,15 +1279,25 @@ mod tests {
         model.handle_key(Key::Down, &view);
         assert_eq!(
             model.handle_key(Key::Right, &view),
+            SettingsAction::Moved,
+            "the value opens its choice list"
+        );
+        assert_eq!(model.handle_key(Key::Right, &view), SettingsAction::Moved);
+        assert_eq!(
+            model.handle_key(Key::Activate, &view),
             SettingsAction::SetInterval(1)
         );
+        view.interval_minutes = Some(1);
+        assert_eq!(model.handle_key(Key::Right, &view), SettingsAction::Moved);
+        assert_eq!(model.handle_key(Key::Left, &view), SettingsAction::Moved);
         assert_eq!(
-            model.handle_key(Key::Left, &view),
-            SettingsAction::SetInterval(30)
+            model.handle_key(Key::Activate, &view),
+            SettingsAction::SetInterval(60)
         );
         view.interval_minutes = None;
+        assert_eq!(model.handle_key(Key::Right, &view), SettingsAction::Moved);
         assert_eq!(
-            model.handle_key(Key::Right, &view),
+            model.handle_key(Key::Activate, &view),
             SettingsAction::SetInterval(1)
         );
         model.handle_key(Key::Down, &view);
@@ -1040,15 +1311,55 @@ mod tests {
             SettingsAction::SetCharacterVisible(true)
         );
         model.handle_key(Key::Down, &view);
+        assert_eq!(model.handle_key(Key::Right, &view), SettingsAction::Moved);
+        assert_eq!(model.handle_key(Key::Right, &view), SettingsAction::Moved);
         assert_eq!(
-            model.handle_key(Key::Right, &view),
+            model.handle_key(Key::Activate, &view),
             SettingsAction::SetSkin(PetSkin::Star)
         );
         model.handle_key(Key::Down, &view);
+        assert_eq!(model.handle_key(Key::Right, &view), SettingsAction::Moved);
+        assert_eq!(model.handle_key(Key::Right, &view), SettingsAction::Moved);
         assert_eq!(
-            model.handle_key(Key::Right, &view),
+            model.handle_key(Key::Activate, &view),
             SettingsAction::SetScale(PetScale::X3)
         );
+    }
+
+    #[test]
+    fn an_open_choice_draws_only_the_menu_focus_ring() {
+        let mut view = view();
+        view.signed_in = true;
+        let mut model = SettingsModel::new(false);
+        model.handle_key(Key::Down, &view);
+        assert_eq!(
+            model.handle_key(Key::Activate, &view),
+            SettingsAction::Moved
+        );
+        let lines = model.lines(&view, Language::English);
+        let rings: Vec<&Line> = lines.iter().filter(|line| line.show_focus).collect();
+        assert_eq!(rings.len(), 1, "{rings:?}");
+        assert!(matches!(rings[0].kind, LineKind::Choice(_)));
+        assert!(lines
+            .iter()
+            .filter(|line| matches!(line.kind, LineKind::Row(_)))
+            .all(|line| !line.show_focus));
+        assert!(lines
+            .iter()
+            .any(|line| line.kind == LineKind::Row(Row::CheckEvery) && line.focused));
+    }
+
+    #[test]
+    fn the_window_title_stays_with_the_app_as_focus_moves() {
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        let title = model.focus_label(&view, Language::English);
+        assert_eq!(title, "Stardust");
+        for key in [Key::Tab, Key::Down, Key::End, Key::Home] {
+            model.handle_key(key, &view);
+            assert_eq!(model.focus_label(&view, Language::English), title);
+        }
+        assert_ne!(title, model.lines(&view, Language::English)[0].text);
     }
 
     #[test]
@@ -1078,9 +1389,7 @@ mod tests {
                 line.text.chars().count()
             );
         }
-        assert!(model
-            .focus_label(&view, Language::English)
-            .starts_with("Stardust settings - Sign in to HelloOrbit"));
+        assert_eq!(model.focus_label(&view, Language::English), "Stardust");
     }
 
     #[test]
@@ -1111,19 +1420,36 @@ mod tests {
         assert_eq!(model.click(0, &view), SettingsAction::None);
         assert_eq!(model.click(1, &view), SettingsAction::None);
         let lines = model.lines(&view, Language::English);
-        let done = lines
+        let start = lines
             .iter()
-            .position(|line| line.kind == LineKind::Row(Row::Done))
+            .position(|line| line.kind == LineKind::Row(Row::StartAtLogin))
             .unwrap();
-        assert_eq!(model.click(done, &view), SettingsAction::Close);
-        assert_eq!(model.focused(), Row::Done);
-        assert_eq!(model.click(lines.len() - 1, &view), SettingsAction::None);
+        assert_eq!(
+            model.click(start, &view),
+            SettingsAction::SetStartAtLogin(true)
+        );
+        assert_eq!(model.focused(), Row::StartAtLogin);
+        assert_eq!(model.click(lines.len() - 1, &view), SettingsAction::Moved);
         assert_eq!(model.click(99, &view), SettingsAction::None);
+        assert!(!model.show_focus(), "a pointer never leaves a focus ring");
+
+        model.handle_key(Key::Tab, &view);
+        assert!(model.show_focus());
+        model.pointer_down();
+        assert!(
+            !model.show_focus(),
+            "a click on empty space clears the keyboard ring"
+        );
+        assert!(model
+            .lines(&view, Language::English)
+            .iter()
+            .all(|line| !line.show_focus));
     }
 
     #[test]
     fn start_at_login_row_is_hidden_when_the_platform_has_no_entry() {
         let mut view = view();
+        view.signed_in = true;
         view.start_at_login_available = false;
         let mut model = SettingsModel::new(false);
         let lines = model.lines(&view, Language::English);
@@ -1170,6 +1496,7 @@ mod tests {
 
         fn shown(records: &[IntegrationRecord], board: &DeliveryBoard) -> SettingsView {
             SettingsView {
+                signed_in: true,
                 panel: Some(panel_view(records, board, Language::English)),
                 ..view()
             }
@@ -1217,15 +1544,23 @@ mod tests {
 
         #[test]
         fn the_row_appears_only_with_the_panel_on_and_opens_by_key_and_click() {
-            assert_eq!(super::super::visible_rows(&view()), ROWS);
+            assert_eq!(
+                super::super::visible_rows(&view()),
+                vec![
+                    Row::Account,
+                    Row::StartAtLogin,
+                    Row::ShowCharacter,
+                    Row::PetSkin,
+                    Row::PetSize
+                ]
+            );
             let on = shown(&[], &DeliveryBoard::default());
             let rows = super::super::visible_rows(&on);
             assert_eq!(rows.len(), ROWS.len() + 1);
-            assert_eq!(rows[rows.len() - 2], Row::Integrations);
-            assert_eq!(rows[rows.len() - 1], Row::Done);
+            assert_eq!(rows[rows.len() - 1], Row::Integrations);
 
             let mut model = SettingsModel::new(false);
-            for _ in 0..rows.len() - 2 {
+            for _ in 0..rows.len() - 1 {
                 model.handle_key(Key::Down, &on);
             }
             assert_eq!(model.focused(), Row::Integrations);
@@ -1247,7 +1582,7 @@ mod tests {
                 .iter()
                 .position(|line| line.kind == LineKind::Row(Row::Integrations))
                 .unwrap();
-            assert_eq!(main[row].text, "  Integrations...");
+            assert_eq!(main[row].text, "  Send alerts to");
             assert_eq!(clicked.click(row, &on), SettingsAction::Moved);
             assert!(clicked.in_panel());
         }
@@ -1274,8 +1609,8 @@ mod tests {
             assert_eq!(found[6].kind, LineKind::Hint);
             assert_fits(&found);
             let label = model.focus_label(&on, Language::English);
-            assert!(label.contains("[on] Slack: ops"), "{label}");
-            assert!(label.contains("Retry pending"), "{label}");
+            assert_eq!(label, "Stardust");
+            assert!(!label.contains("Send alerts to"));
         }
 
         #[test]
@@ -1291,13 +1626,15 @@ mod tests {
             let mut model = open(&on);
             assert_eq!(model.handle_key(Key::Activate, &on), SettingsAction::Moved);
             let found = lines(&model, &on);
-            assert_eq!(found[0].text, "Turn on ops?");
+            assert_eq!(found[0].text, "Send alerts to Slack (ops)?");
             let text: Vec<&str> = found.iter().map(|line| line.text.as_str()).collect();
-            assert!(text.contains(&"Each alert goes to:"), "{text:?}");
-            assert!(text.contains(&"hooks.slack.com"), "{text:?}");
+            assert!(
+                text.contains(&"Each alert goes to hooks.slack.com."),
+                "{text:?}"
+            );
             assert!(
                 text.iter()
-                    .any(|line| line.contains("Alert title, severity")),
+                    .any(|line| line.contains("It sends the alert title, severity")),
                 "{text:?}"
             );
             assert!(focused_text(&model, &on).contains("Cancel"));
@@ -1476,7 +1813,7 @@ mod tests {
                 SettingsAction::Moved,
                 "a test asks first too"
             );
-            assert_eq!(lines(&model, &view)[0].text, "Turn on ops?");
+            assert_eq!(lines(&model, &view)[0].text, "Send alerts to Slack (ops)?");
         }
 
         #[test]
@@ -1536,8 +1873,11 @@ mod tests {
             assert_eq!(lines(&model, &view)[0].text, "Integrations");
             let empty = shown(&[], &DeliveryBoard::default());
             let found = lines(&open(&empty), &empty);
-            assert_eq!(found[1].text, "No integrations yet");
-            assert!(found[2].text.contains("integration add"));
+            assert_eq!(found[1].text, "No destinations yet");
+            assert_eq!(found[2].text, "To add Slack, run:");
+            assert!(found[3].text.contains("stardust integration add slack ops"));
+            assert!(!found[3].text.contains("KIND"));
+            assert!(!found[3].text.contains("ID"));
             assert_fits(&found);
         }
 
@@ -1615,7 +1955,9 @@ mod tests {
 
         #[test]
         fn the_longest_consent_page_fits_and_a_longer_host_goes_to_the_command_line() {
-            let fits = "h".repeat(SETTINGS_COLUMNS * 4 - 8);
+            // The first sentence puts the words "Each alert goes to" on a line
+            // before a long unbroken host, so three host lines fit after it.
+            let fits = "h".repeat(SETTINGS_COLUMNS * 3 - ".example".len() - 1);
             for kind in [
                 IntegrationKind::GenericJson,
                 IntegrationKind::PagerDuty,

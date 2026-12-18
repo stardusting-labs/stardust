@@ -1101,7 +1101,7 @@ mod tests {
             assert_eq!(
                 said,
                 "ops sends each alert to hooks.slack.com.\n\
-                 Alert title, severity, time, and HelloOrbit link. Nothing else.\n\
+                 It sends the alert title, severity, time and a HelloOrbit link. Nothing else.\n\
                  Type yes to accept and turn it on:\n"
             );
             assert!(!said.contains("services/T000"), "never the URL");

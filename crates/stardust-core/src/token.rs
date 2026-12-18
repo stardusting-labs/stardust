@@ -23,6 +23,8 @@ pub enum TokenError {
     Corrupt,
     #[error("keychain request failed")]
     Keychain,
+    #[error("no system keychain service")]
+    KeychainUnavailable,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

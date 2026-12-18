@@ -938,13 +938,11 @@ fn step_flow(
                 Ok(stored) => {
                     let expires_at = stored.expires_at();
                     if let Err(err) = tokens.store(&stored) {
+                        let end = SignInEnd::from_keychain_error(&err);
                         eprintln!("stardust: sign-in: {err}");
-                        live.apply_session(SessionEvent::KeychainFailed, Utc::now());
+                        live.apply_session(session_event_for_end(end), Utc::now());
                         inbox.push(UiMsg::Pet);
-                        inbox.push(UiMsg::SignIn(ended_update(
-                            attempt,
-                            SignInEnd::KeychainFailed,
-                        )));
+                        inbox.push(UiMsg::SignIn(ended_update(attempt, end)));
                         return;
                     }
                     let transition =
@@ -1002,6 +1000,7 @@ fn session_event_for_end(end: SignInEnd) -> SessionEvent {
         SignInEnd::Expired => SessionEvent::CodeExpired,
         SignInEnd::Offline | SignInEnd::Unavailable => SessionEvent::ServiceUnavailable,
         SignInEnd::KeychainFailed => SessionEvent::KeychainFailed,
+        SignInEnd::KeychainUnavailable => SessionEvent::KeychainUnavailable,
     }
 }
 

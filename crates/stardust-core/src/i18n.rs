@@ -32,6 +32,9 @@ pub enum Msg {
     RowPetSkin,
     RowPetSize,
     RowDone,
+    ChangesSaveHint,
+    SaveFailed,
+    StartAtLoginFailed,
     On,
     Off,
     SignedIn,
@@ -50,12 +53,15 @@ pub enum Msg {
     MenuSendTest,
     TestSent,
     TestFailed,
+    TestFailedDetail,
     RowIntegrations,
+    Open,
     PanelTitle,
     PanelIntro,
     PanelWaiting,
     PanelEmpty,
     PanelAddHint,
+    PanelAddCommand,
     PanelSaveHint,
     PanelHint,
     RowBack,
@@ -86,23 +92,39 @@ pub enum Msg {
     SignInTitle,
     SignInRequesting,
     SignInEnterCode,
+    SignInBrowserShowsCode,
     SignInCheckYouStarted,
     SignInOpenAccountPage,
     SignInAddressTooLong,
     SignInExpiresIn,
+    SignInGetNewCode,
+    SignInCodeLifetime,
     SignInWaiting,
     SignInReconnecting,
+    SignInReconnectingShort,
     SignInBrowserFailed,
-    SignInBrowserFailedNoAddress,
     SignInCopied,
     SignInCopyFailed,
     SignInSignedInTo,
-    SignInDenied,
+    SignInDeniedHeading,
+    SignInDeniedDetail,
     SignInExpired,
     SignInOffline,
     SignInUnavailable,
     SignInKeychainFailed,
     SignInKeychainUnreadable,
+    SignInKeychainUnavailable,
+    SignInCodesHeading,
+    SignInSignedInHeading,
+    SignInSignedInDetail,
+    SignInUnavailableHeading,
+    SignInUnavailableDetail,
+    SignInOfflineDetail,
+    SignInKeychainFailedHeading,
+    SignInKeychainFailedDetail,
+    SignInKeychainUnreadableHeading,
+    SignInKeychainUnreadableDetail,
+    SignInKeychainUnavailableDetail,
     SignInRowOpen,
     SignInRowCopy,
     SignInRowCancel,
@@ -120,7 +142,7 @@ pub enum Msg {
     SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 107] = [
+pub const ALL_MSGS: [Msg; 128] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -142,6 +164,9 @@ pub const ALL_MSGS: [Msg; 107] = [
     Msg::RowPetSkin,
     Msg::RowPetSize,
     Msg::RowDone,
+    Msg::ChangesSaveHint,
+    Msg::SaveFailed,
+    Msg::StartAtLoginFailed,
     Msg::On,
     Msg::Off,
     Msg::SignedIn,
@@ -160,12 +185,15 @@ pub const ALL_MSGS: [Msg; 107] = [
     Msg::MenuSendTest,
     Msg::TestSent,
     Msg::TestFailed,
+    Msg::TestFailedDetail,
     Msg::RowIntegrations,
+    Msg::Open,
     Msg::PanelTitle,
     Msg::PanelIntro,
     Msg::PanelWaiting,
     Msg::PanelEmpty,
     Msg::PanelAddHint,
+    Msg::PanelAddCommand,
     Msg::PanelSaveHint,
     Msg::PanelHint,
     Msg::RowBack,
@@ -196,23 +224,38 @@ pub const ALL_MSGS: [Msg; 107] = [
     Msg::SignInTitle,
     Msg::SignInRequesting,
     Msg::SignInEnterCode,
+    Msg::SignInBrowserShowsCode,
     Msg::SignInCheckYouStarted,
     Msg::SignInOpenAccountPage,
     Msg::SignInAddressTooLong,
     Msg::SignInExpiresIn,
+    Msg::SignInGetNewCode,
+    Msg::SignInCodeLifetime,
     Msg::SignInWaiting,
     Msg::SignInReconnecting,
     Msg::SignInBrowserFailed,
-    Msg::SignInBrowserFailedNoAddress,
     Msg::SignInCopied,
     Msg::SignInCopyFailed,
     Msg::SignInSignedInTo,
-    Msg::SignInDenied,
+    Msg::SignInDeniedHeading,
+    Msg::SignInDeniedDetail,
     Msg::SignInExpired,
     Msg::SignInOffline,
     Msg::SignInUnavailable,
     Msg::SignInKeychainFailed,
     Msg::SignInKeychainUnreadable,
+    Msg::SignInKeychainUnavailable,
+    Msg::SignInCodesHeading,
+    Msg::SignInSignedInHeading,
+    Msg::SignInSignedInDetail,
+    Msg::SignInUnavailableHeading,
+    Msg::SignInUnavailableDetail,
+    Msg::SignInOfflineDetail,
+    Msg::SignInKeychainFailedHeading,
+    Msg::SignInKeychainFailedDetail,
+    Msg::SignInKeychainUnreadableHeading,
+    Msg::SignInKeychainUnreadableDetail,
+    Msg::SignInKeychainUnavailableDetail,
     Msg::SignInRowOpen,
     Msg::SignInRowCopy,
     Msg::SignInRowCancel,
@@ -253,20 +296,23 @@ fn english(msg: Msg) -> &'static str {
         Msg::Welcome => "Welcome to Stardust",
         Msg::RowSignIn => "Sign in to HelloOrbit",
         Msg::RowSignOut => "Sign out",
-        Msg::RowCheckEvery => "Check every",
-        Msg::RowStartAtLogin => "Start at login",
+        Msg::RowCheckEvery => "Check for alerts",
+        Msg::RowStartAtLogin => "Start with computer",
         Msg::RowShowCharacter => "Show character",
-        Msg::RowPetSkin => "Pet",
+        Msg::RowPetSkin => "Character",
         Msg::RowPetSize => "Size",
         Msg::RowDone => "Done",
+        Msg::ChangesSaveHint => "Changes save automatically.",
+        Msg::SaveFailed => "Could not save. Try again.",
+        Msg::StartAtLoginFailed => "Could not change Start at login. Try again.",
         Msg::On => "on",
         Msg::Off => "off",
         Msg::SignedIn => "Signed in",
         Msg::NotSignedIn => "Not signed in",
         Msg::WaitingForApproval => "Enter this code on the HelloOrbit account page",
         Msg::AccountCode => "HelloOrbit account code",
-        Msg::SignInFailed => "Sign-in did not finish. Try again",
-        Msg::KeysHint => "Arrows move. Enter changes. Esc closes",
+        Msg::SignInFailed => "Sign-in did not finish. Try again.",
+        Msg::KeysHint => "Arrows move. Enter selects. Esc closes.",
         Msg::SkinAstronaut => "Astronaut",
         Msg::SkinStar => "Star",
         Msg::NoInterval => "set times only",
@@ -277,23 +323,26 @@ fn english(msg: Msg) -> &'static str {
         Msg::MenuSendTest => "Send test",
         Msg::TestSent => "Test sent",
         Msg::TestFailed => "Test did not go through",
-        Msg::RowIntegrations => "Integrations...",
+        Msg::TestFailedDetail => "Check the destination, then send again.",
+        Msg::RowIntegrations => "Send alerts to",
+        Msg::Open => "Open",
         Msg::PanelTitle => "Integrations",
         Msg::PanelIntro => "Alerts go only to integrations turned on here",
         Msg::PanelWaiting => "Some wait for your consent and send nothing yet",
-        Msg::PanelEmpty => "No integrations yet",
-        Msg::PanelAddHint => "Add one: stardust integration add KIND ID",
+        Msg::PanelEmpty => "No destinations yet",
+        Msg::PanelAddHint => "To add Slack, run:",
+        Msg::PanelAddCommand => "stardust integration add slack ops",
         Msg::PanelSaveHint => "Save a destination: stardust integration url ID URL",
-        Msg::PanelHint => "Arrows move. Enter selects. Esc goes back",
+        Msg::PanelHint => "Arrows move. Enter selects. Esc goes back.",
         Msg::RowBack => "Back",
         Msg::RowNextPage => "Next page",
-        Msg::ConsentGoesTo => "Each alert goes to:",
+        Msg::ConsentGoesTo => "Each alert goes to",
         Msg::ConsentAccept => "Accept and turn on",
         Msg::ConsentCancel => "Cancel",
         Msg::ConsentHostTooLong => "This host name is too long to show here. Use:",
         Msg::StatusNoAlertDelivery => "No alert delivery",
         Msg::StatusNoDestination => "No destination saved",
-        Msg::StatusNoDeliveryYet => "No delivery yet",
+        Msg::StatusNoDeliveryYet => "No test sent yet.",
         Msg::OutcomeDelivered => "Delivered",
         Msg::OutcomeRetryPending => "Retry pending",
         Msg::OutcomeConnectionOrTimeout => "Connection failed",
@@ -313,39 +362,55 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInTitle => "Sign in to HelloOrbit",
         Msg::SignInRequesting => "Asking HelloOrbit for a code...",
         Msg::SignInEnterCode => "Enter code",
-        Msg::SignInCheckYouStarted => "Only enter this code if you started this sign-in.",
+        Msg::SignInBrowserShowsCode => "Your browser shows the same code.",
+        Msg::SignInCheckYouStarted => "Approve only if you started this.",
         Msg::SignInOpenAccountPage => "Open the HelloOrbit account page in your browser.",
         Msg::SignInAddressTooLong => "The address is too long to show. Use the Open row.",
         Msg::SignInExpiresIn => "Code expires in",
+        Msg::SignInGetNewCode => "Get a new code to continue.",
+        Msg::SignInCodeLifetime => "Codes last {}.",
         Msg::SignInWaiting => "Waiting for approval...",
-        Msg::SignInReconnecting => "Cannot reach HelloOrbit. Still trying",
-        Msg::SignInBrowserFailed => "Could not open a browser. Type the address above",
-        Msg::SignInBrowserFailedNoAddress => "No browser opened. Go to the HelloOrbit account page",
-        Msg::SignInCopied => "Code copied",
-        Msg::SignInCopyFailed => "Could not copy. Type the code instead",
+        Msg::SignInReconnecting => "Cannot reach HelloOrbit. Still trying.",
+        Msg::SignInReconnectingShort => "Still trying to connect.",
+        Msg::SignInBrowserFailed => "No browser opened. Go to the HelloOrbit account page.",
+        Msg::SignInCopied => "Code copied.",
+        Msg::SignInCopyFailed => "Could not copy. Type the code on the HelloOrbit page.",
         Msg::SignInSignedInTo => "Signed in to",
-        Msg::SignInDenied => "HelloOrbit denied this sign-in",
+        Msg::SignInDeniedHeading => "Sign-in was not approved",
+        Msg::SignInDeniedDetail => {
+            "It was declined in the browser. Try again if that was a mistake."
+        }
         Msg::SignInExpired => "This code expired",
         Msg::SignInOffline => "Cannot reach HelloOrbit",
-        Msg::SignInUnavailable => "Sign-in is not available on this server",
-        Msg::SignInKeychainFailed => {
-            "HelloOrbit approved, but the system keychain did not save the sign-in"
+        Msg::SignInUnavailable => "Sign-in is not available right now.",
+        Msg::SignInKeychainFailed => "Could not save your sign-in",
+        Msg::SignInKeychainUnreadable => "Could not read your sign-in",
+        Msg::SignInKeychainUnavailable => "No system keychain",
+        Msg::SignInCodesHeading => "Check that the codes match",
+        Msg::SignInSignedInHeading => "You are signed in",
+        Msg::SignInSignedInDetail => "Stardust will tell you when something needs you.",
+        Msg::SignInUnavailableHeading => "Sign-in is not available",
+        Msg::SignInUnavailableDetail => "Try again in a moment.",
+        Msg::SignInOfflineDetail => "Check your connection, then try again.",
+        Msg::SignInKeychainFailedHeading => "Could not save your sign-in",
+        Msg::SignInKeychainFailedDetail => "Unlock your system keychain, then try again.",
+        Msg::SignInKeychainUnreadableHeading => "Could not read your sign-in",
+        Msg::SignInKeychainUnreadableDetail => "Unlock your system keychain, then try again.",
+        Msg::SignInKeychainUnavailableDetail => {
+            "This computer has no keychain service. Stardust needs one to stay signed in."
         }
-        Msg::SignInKeychainUnreadable => {
-            "Stardust could not read the system keychain. Unlock it and try again"
-        }
-        Msg::SignInRowOpen => "Open HelloOrbit in browser",
+        Msg::SignInRowOpen => "Open browser",
         Msg::SignInRowCopy => "Copy code",
         Msg::SignInRowCancel => "Cancel",
         Msg::SignInRowTryAgain => "Try again",
         Msg::SignInRowNewCode => "Get a new code",
         Msg::SignInRowNotNow => "Not now",
-        Msg::SignInRowClose => "Close",
-        Msg::SignInKeysCancel => "Arrows move. Enter chooses. Esc cancels",
-        Msg::SignInKeysClose => "Arrows move. Enter chooses. Esc closes",
-        Msg::SignInKeysRequesting => "Esc cancels",
+        Msg::SignInRowClose => "Done",
+        Msg::SignInKeysCancel => "Arrows move. Enter selects. Esc cancels.",
+        Msg::SignInKeysClose => "Arrows move. Enter selects. Esc closes.",
+        Msg::SignInKeysRequesting => "Esc cancels.",
         Msg::SignOutFailed => "Could not sign out",
-        Msg::SignOutFailedHint => "The keychain still holds the sign-in",
+        Msg::SignOutFailedHint => "The keychain still holds the sign-in.",
         Msg::SessionEnds => "Session ends",
         Msg::SessionLimitHint => "5 min max. Sign in again after.",
         Msg::SessionLimitOnly => "Sessions last 5 min. Sign in again after they end.",
@@ -368,8 +433,38 @@ pub fn every(language: Language, interval_label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{every, tr, Language, ALL_MSGS};
+    use super::{every, tr, Language, Msg, ALL_MSGS};
     use crate::copy::find_disallowed_copy;
+
+    #[test]
+    fn sign_in_sentences_end_with_a_full_stop() {
+        for msg in [
+            Msg::SignInBrowserShowsCode,
+            Msg::SignInCheckYouStarted,
+            Msg::SignInOpenAccountPage,
+            Msg::SignInAddressTooLong,
+            Msg::SignInGetNewCode,
+            Msg::SignInCodeLifetime,
+            Msg::SignInReconnecting,
+            Msg::SignInReconnectingShort,
+            Msg::SignInBrowserFailed,
+            Msg::SignInCopied,
+            Msg::SignInCopyFailed,
+            Msg::SignInDeniedDetail,
+            Msg::SignInUnavailable,
+            Msg::SignInUnavailableDetail,
+            Msg::SignInOfflineDetail,
+            Msg::SignInKeychainFailedDetail,
+            Msg::SignInKeychainUnreadableDetail,
+            Msg::SignInKeychainUnavailableDetail,
+            Msg::SignInSignedInDetail,
+            Msg::SignInFailed,
+            Msg::SignOutFailedHint,
+        ] {
+            let text = tr(Language::English, msg);
+            assert!(text.ends_with('.'), "{msg:?} has no full stop: {text}");
+        }
+    }
 
     #[test]
     fn every_message_has_english_text() {
@@ -381,5 +476,36 @@ mod tests {
         }
         assert_eq!(every(Language::English, "30 min"), "Every 30 min");
         assert_eq!(super::interval_label(Language::English, 1), "1 minute");
+    }
+
+    #[test]
+    fn the_plain_sign_in_and_integration_status_wording_is_used() {
+        assert_eq!(
+            super::tr(Language::English, super::Msg::SignInKeychainFailed),
+            "Could not save your sign-in"
+        );
+        assert_eq!(
+            super::tr(Language::English, super::Msg::SignInKeychainUnreadable),
+            "Could not read your sign-in"
+        );
+        assert_eq!(
+            super::tr(Language::English, super::Msg::SignInKeychainFailedDetail),
+            "Unlock your system keychain, then try again."
+        );
+        assert_eq!(
+            super::tr(
+                Language::English,
+                super::Msg::SignInKeychainUnavailableDetail
+            ),
+            "This computer has no keychain service. Stardust needs one to stay signed in."
+        );
+        assert_eq!(
+            super::tr(Language::English, super::Msg::SignInUnavailable),
+            "Sign-in is not available right now."
+        );
+        assert_eq!(
+            super::tr(Language::English, super::Msg::StatusNoDeliveryYet),
+            "No test sent yet."
+        );
     }
 }

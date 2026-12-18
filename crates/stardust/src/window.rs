@@ -12,15 +12,15 @@ use crate::font::{self, Painter, Pen};
 use crate::inbox::{Inbox, SignInUpdate, UiMsg, Wake};
 use crate::keychain::KeychainTokenStore;
 use crate::live::LivePet;
+use crate::settings_ui;
+use crate::sign_in_ui;
 use crate::sprites;
 use crate::tray::{tray_text, Tray};
+use crate::ui::{Fonts, DARK, LIGHT, TITLE_HEIGHT};
 use chrono::Utc;
-use stardust_core::a11y::{
-    text_scale, BUBBLE_BACKGROUND, BUBBLE_TEXT, SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL,
-    SETTINGS_FOCUS_TEXT, SETTINGS_MUTED_TEXT, SETTINGS_TEXT,
-};
+use stardust_core::a11y::{BUBBLE_BACKGROUND, BUBBLE_TEXT};
 use stardust_core::api::{https_origin, is_allowed_https_url, resolve_server_base, ENV_SERVER_URL};
-use stardust_core::config::{save_config, Config};
+use stardust_core::config::{save_config, Config, ConfigError};
 use stardust_core::connect::FlowPhase;
 use stardust_core::delivery::Outcome;
 use stardust_core::i18n::{tr, Language, Msg};
@@ -33,17 +33,16 @@ use stardust_core::session_state::{
     Session as SessionModel, SessionDetail, SessionEvent, SessionState,
 };
 use stardust_core::settings::{
-    panel_view, Key, Line, LineKind, SettingsAction, SettingsModel, SettingsView, SignInStage,
-    PANEL_LINES,
+    panel_view, Key, LineKind, PanelRow, Row, SettingsAction, SettingsModel, SettingsView,
+    SignInStage,
 };
 use stardust_core::signin_window::{
-    opens_at_launch, LaunchWindow, SessionRead, SignInAction, SignInLine, SignInLineKind,
-    SignInModel, Tick,
+    opens_at_launch, LaunchWindow, SessionRead, SignInAction, SignInModel, Tick,
 };
 use stardust_core::text::{session_expiry_summary, test_send_target};
 use std::cell::RefCell;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -55,15 +54,17 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Window, WindowId, WindowLevel};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignInStart {
+    Normal,
+    KeychainUnreadable,
+    KeychainUnavailable,
+}
+
 const BUBBLE_COLOR: u32 = BUBBLE_BACKGROUND;
 const TEXT_COLOR: u32 = BUBBLE_TEXT;
 /// How often the tray's "Next check" line is redrawn while nothing else happens.
 const TRAY_REFRESH: Duration = Duration::from_secs(45);
-/// Extra space between settings lines, in bitmap pixels before scaling.
-const LINE_GAP: u32 = 4;
-/// Widest settings line, in bitmap cells.
-const SETTINGS_COLUMNS: u32 = stardust_core::settings::SETTINGS_COLUMNS as u32;
-
 type SbContext = softbuffer::Context<winit::event_loop::OwnedDisplayHandle>;
 type SbSurface = softbuffer::Surface<winit::event_loop::OwnedDisplayHandle, Window>;
 
@@ -108,10 +109,21 @@ fn sign_in_stage_for(session: Option<&SessionModel>, phase: &FlowPhase) -> SignI
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsPress {
+    Close,
+    Back,
+    Line(usize),
+}
+
 struct SettingsWindow {
     surface: SbSurface,
     model: SettingsModel,
-    cursor_y: f64,
+    cursor_x: f32,
+    cursor_y: f32,
+    layout: settings_ui::SettingsLayout,
+    /// The target under the pointer when the button went down.
+    pressed: Option<SettingsPress>,
     /// Clicks before this are dropped: a click just changed the page, and the
     /// second click of a double-click would land on the new one.
     clicks_after: Option<Instant>,
@@ -121,13 +133,75 @@ struct SettingsWindow {
 /// the usual double-click interval.
 const PAGE_CHANGE_CLICK_GUARD: Duration = Duration::from_millis(500);
 
+fn cursor_known(x: f32, y: f32) -> bool {
+    x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0
+}
+
+fn settings_press_at(settings: &SettingsWindow) -> Option<SettingsPress> {
+    if !cursor_known(settings.cursor_x, settings.cursor_y) {
+        return None;
+    }
+    if settings
+        .layout
+        .close
+        .is_some_and(|rect| rect.contains(settings.cursor_x, settings.cursor_y))
+    {
+        return Some(SettingsPress::Close);
+    }
+    if settings
+        .layout
+        .back
+        .is_some_and(|rect| rect.contains(settings.cursor_x, settings.cursor_y))
+    {
+        return Some(SettingsPress::Back);
+    }
+    settings
+        .layout
+        .hit(settings.cursor_x, settings.cursor_y)
+        .map(SettingsPress::Line)
+}
+
+fn sign_in_press_at(window: &SignInWindow) -> Option<SignInPress> {
+    if !cursor_known(window.cursor_x, window.cursor_y) {
+        return None;
+    }
+    if window
+        .layout
+        .close
+        .is_some_and(|rect| rect.contains(window.cursor_x, window.cursor_y))
+    {
+        return Some(SignInPress::Close);
+    }
+    window
+        .layout
+        .hit(window.cursor_x, window.cursor_y)
+        .map(SignInPress::Line)
+}
+
+fn released_target<T: Copy + PartialEq>(pressed: Option<T>, released: Option<T>) -> Option<T> {
+    match (pressed, released) {
+        (Some(pressed), Some(released)) if pressed == released => Some(pressed),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignInPress {
+    Close,
+    Line(usize),
+}
+
 /// The launch sign-in window. It only draws: polling stays on the check timer.
 struct SignInWindow {
     surface: SbSurface,
     model: SignInModel,
     /// Updates from any other attempt are ignored.
     attempt: u64,
-    cursor_y: f64,
+    cursor_x: f32,
+    cursor_y: f32,
+    layout: sign_in_ui::SignInLayout,
+    /// The target under the pointer when the button went down.
+    pressed: Option<SignInPress>,
     /// Made on the first Copy. On Linux the copied text is served from here,
     /// so it stays until this window closes.
     clipboard: Option<arboard::Clipboard>,
@@ -153,6 +227,7 @@ pub struct PopupApp {
     bubble: Option<Bubble>,
     settings: Option<SettingsWindow>,
     sign_in_window: Option<SignInWindow>,
+    settings_errors: settings_ui::SettingsErrors,
     /// What the keychain held at launch. Read only with the launch sign-in
     /// window on.
     launch_session: Option<SessionRead>,
@@ -164,6 +239,7 @@ pub struct PopupApp {
     failure: Option<String>,
     started: bool,
     painter: Painter,
+    fonts: Fonts,
     shift: bool,
     signed_in: bool,
     sign_in: SignInStage,
@@ -206,6 +282,7 @@ pub fn run(session: Session) -> Result<(), RunError> {
         bubble: None,
         settings: None,
         sign_in_window: None,
+        settings_errors: settings_ui::SettingsErrors::default(),
         launch_session,
         pending_first_run: false,
         monitors: Vec::new(),
@@ -213,6 +290,7 @@ pub fn run(session: Session) -> Result<(), RunError> {
         failure: None,
         started: false,
         painter: Painter::new(),
+        fonts: Fonts::new(),
         shift: false,
         signed_in,
         sign_in: SignInStage::Idle,
@@ -226,6 +304,27 @@ pub fn run(session: Session) -> Result<(), RunError> {
         (Ok(()), Some(err)) => Err(RunError::Failed(err)),
         (Ok(()), None) => Ok(()),
     }
+}
+
+/// Apply one settings change as a file transaction. The snapshot is needed
+/// because the file's integration list is adopted before the save. A validation
+/// or disk failure restores it, so the controls show the old values again.
+fn save_config_change(
+    config: &mut Config,
+    path: &Path,
+    change: impl FnOnce(&mut Config) -> Result<(), ConfigError>,
+) -> Result<(), ConfigError> {
+    let before = config.clone();
+    config.adopt_saved_integrations(path);
+    if let Err(err) = change(config) {
+        *config = before;
+        return Err(err);
+    }
+    if let Err(err) = save_config(path, config) {
+        *config = before;
+        return Err(err);
+    }
+    Ok(())
 }
 
 impl PopupApp {
@@ -403,38 +502,49 @@ impl PopupApp {
         // Settings opened from the tray while the sign-in window is up takes
         // over the welcome, or `onboarded` would never be set.
         let first_run = first_run || std::mem::take(&mut self.pending_first_run);
+        self.settings_errors.clear();
         let model = SettingsModel::new(first_run);
         let view = self.settings_view();
         let language = self.language();
-        let mut rows = model.lines(&view, language).len() as u32;
-        if view.panel.is_some() {
-            // The window is not resized while open, so it starts with room
-            // for the tallest integrations page.
-            rows = rows.max(PANEL_LINES as u32);
-        }
-        let scale = text_scale(self.session.live.scale_factor());
-        let (width, height) = settings_size(SETTINGS_COLUMNS, rows, scale);
+        let lines = model.lines(&view, language);
+        let logical_height = settings_ui::logical_height_with_fonts(&lines, &self.fonts);
         let monitor = self.monitors.first().copied().unwrap_or(ScreenRect {
             x: 0,
             y: 0,
             width: 1280,
             height: 800,
         });
+        let scale = monitor_scale(event_loop, monitor);
+        let (width, height) = settings_ui::physical_size_for(scale, logical_height);
         let origin = centered(monitor, width, height);
         let attributes = Window::default_attributes()
             .with_title(model.focus_label(&view, language))
-            .with_decorations(true)
+            .with_decorations(false)
             .with_resizable(false)
+            .with_transparent(true)
             .with_active(true)
             .with_position(PhysicalPosition::new(origin.x, origin.y))
             .with_inner_size(PhysicalSize::new(width, height));
         match self.surface_for(event_loop, attributes) {
-            Ok(surface) => {
+            Ok(mut surface) => {
+                let scale = window_scale(surface.window());
+                let (width, height) = settings_ui::physical_size_for(scale, logical_height);
+                let origin = centered(monitor, width, height);
+                let _ = surface
+                    .window()
+                    .request_inner_size(PhysicalSize::new(width, height));
+                surface
+                    .window()
+                    .set_outer_position(PhysicalPosition::new(origin.x, origin.y));
+                let _ = resize_surface(&mut surface);
                 surface.window().request_redraw();
                 self.settings = Some(SettingsWindow {
                     surface,
                     model,
+                    cursor_x: -1.0,
                     cursor_y: -1.0,
+                    layout: settings_ui::SettingsLayout::default(),
+                    pressed: None,
                     clicks_after: None,
                 });
             }
@@ -501,21 +611,29 @@ impl PopupApp {
     /// one. The file is read again first, so if `stardust integration url`
     /// moved the destination since, nothing is recorded or turned on.
     fn set_integration(&mut self, id: &str, on: bool, accepted_host: Option<&str>) {
-        self.update_config(|config| {
+        let saved = self.update_config(|config| {
             let changed = match accepted_host {
                 Some(host) => config.accept_integration_consent_for(id, host),
                 None => Ok(()),
             }
             .and_then(|()| config.set_integration_enabled(id, on));
-            if let Err(err) = changed {
-                eprintln!("stardust: could not change integration {id}: {err}");
-            }
+            changed.map_err(ConfigError::from)
         });
-        if on {
-            // A note such as "destination gone" no longer says anything.
-            self.session
-                .live
-                .clear_saved_gone(&self.session.config_path, id);
+        match saved {
+            Ok(()) => {
+                self.settings_errors.clear_integration(id);
+                if on {
+                    // A note such as "destination gone" no longer says anything.
+                    self.session
+                        .live
+                        .clear_saved_gone(&self.session.config_path, id);
+                }
+            }
+            Err(err) => {
+                eprintln!("stardust: could not change integration {id}: {err}");
+                self.settings_errors
+                    .set_integration(id, settings_ui::InlineError::Save);
+            }
         }
         self.refresh_tray();
     }
@@ -525,22 +643,60 @@ impl PopupApp {
             return;
         };
         let view = self.settings_view();
+        let language = self.language();
+        let lines = settings.model.lines(&view, language);
+        let scale = window_scale(settings.surface.window());
+        let logical_height = settings_ui::logical_height_with_fonts(&lines, &self.fonts);
+        let (width, height) = settings_ui::physical_size_for(scale, logical_height);
+        let current = settings.surface.window().inner_size();
+        if current.width != width || current.height != height {
+            let _ = settings
+                .surface
+                .window()
+                .request_inner_size(PhysicalSize::new(width, height));
+        }
         settings
             .surface
             .window()
-            .set_title(&settings.model.focus_label(&view, self.language()));
+            .set_title(&settings.model.focus_label(&view, language));
         settings.surface.window().request_redraw();
     }
 
     fn paint_settings(&mut self) {
         let view = self.settings_view();
         let language = self.language();
-        let scale = text_scale(self.session.live.scale_factor());
         let Some(settings) = self.settings.as_mut() else {
             return;
         };
+        let scale = window_scale(settings.surface.window());
+        if resize_surface(&mut settings.surface).is_err() {
+            return;
+        }
+        let theme = match settings.surface.window().theme() {
+            Some(winit::window::Theme::Dark) => DARK,
+            _ => LIGHT,
+        };
+        let Ok(mut buffer) = settings.surface.buffer_mut() else {
+            return;
+        };
+        let width = buffer.width().get();
+        let height = buffer.height().get();
         let lines = settings.model.lines(&view, language);
-        paint_settings(&mut settings.surface, &self.painter, &lines, scale);
+        let hovered = settings.layout.hit(settings.cursor_x, settings.cursor_y);
+        settings.layout = settings_ui::paint_settings_with_hover(
+            &mut buffer,
+            width,
+            height,
+            scale,
+            theme,
+            &self.fonts,
+            &lines,
+            &view,
+            language,
+            &self.settings_errors,
+            hovered,
+        );
+        let _ = buffer.present();
     }
 
     fn on_settings_key(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
@@ -556,27 +712,109 @@ impl PopupApp {
         };
         let action = settings.model.handle_key(key, &view);
         self.apply_settings(event_loop, action);
+        self.redraw_settings();
     }
 
-    fn on_settings_click(&mut self, event_loop: &ActiveEventLoop) {
-        let scale = text_scale(self.session.live.scale_factor());
-        let view = self.settings_view();
+    /// Drag from the drawn title bar, except over its actions. The native title
+    /// stays set so screen readers and the window list have a name.
+    fn drag_settings_title(&mut self) {
+        let Some(settings) = self.settings.as_ref() else {
+            return;
+        };
+        let x = settings.cursor_x;
+        let y = settings.cursor_y;
+        let on_action = settings
+            .layout
+            .close
+            .into_iter()
+            .chain(settings.layout.back)
+            .any(|rect| rect.contains(x, y));
+        if (0.0..TITLE_HEIGHT).contains(&y) && !on_action {
+            let _ = settings.surface.window().drag_window();
+        }
+    }
+
+    fn drag_sign_in_title(&mut self) {
+        let Some(window) = self.sign_in_window.as_ref() else {
+            return;
+        };
+        let x = window.cursor_x;
+        let y = window.cursor_y;
+        let on_close = window.layout.close.is_some_and(|rect| rect.contains(x, y));
+        if (0.0..TITLE_HEIGHT).contains(&y) && !on_close {
+            let _ = window.surface.window().drag_window();
+        }
+    }
+
+    fn press_settings(&mut self) {
         let Some(settings) = self.settings.as_mut() else {
             return;
         };
-        let Some(index) = line_at(settings.cursor_y, scale) else {
+        if cursor_known(settings.cursor_x, settings.cursor_y) {
+            settings.model.pointer_down();
+            settings.pressed = settings_press_at(settings);
+        } else {
+            settings.pressed = None;
+        }
+        self.redraw_settings();
+    }
+
+    fn release_settings(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(settings) = self.settings.as_ref() else {
             return;
         };
-        let now = Instant::now();
-        if settings.clicks_after.is_some_and(|after| now < after) {
-            return;
+        let pressed = settings.pressed;
+        let released = settings_press_at(settings);
+        if let Some(settings) = self.settings.as_mut() {
+            settings.pressed = None;
         }
-        let before = settings.model.page_marker();
-        let action = settings.model.click(index, &view);
-        if settings.model.page_marker() != before {
-            settings.clicks_after = Some(now + PAGE_CHANGE_CLICK_GUARD);
+        if let Some(target) = released_target(pressed, released) {
+            self.activate_settings_target(event_loop, target);
         }
-        self.apply_settings(event_loop, action);
+        self.redraw_settings();
+    }
+
+    fn activate_settings_target(&mut self, event_loop: &ActiveEventLoop, target: SettingsPress) {
+        let view = self.settings_view();
+        let language = self.language();
+        match target {
+            SettingsPress::Close => {
+                self.close_settings();
+            }
+            SettingsPress::Back => {
+                let Some(settings) = self.settings.as_ref() else {
+                    return;
+                };
+                let lines = settings.model.lines(&view, language);
+                let Some(index) = lines
+                    .iter()
+                    .position(|line| line.kind == LineKind::Panel(PanelRow::Back))
+                else {
+                    return;
+                };
+                let action = self
+                    .settings
+                    .as_mut()
+                    .map(|settings| settings.model.click(index, &view))
+                    .unwrap_or(SettingsAction::None);
+                self.apply_settings(event_loop, action);
+            }
+            SettingsPress::Line(index) => {
+                let Some(settings) = self.settings.as_mut() else {
+                    return;
+                };
+                let now = Instant::now();
+                if settings.clicks_after.is_some_and(|after| now < after) {
+                    return;
+                }
+                let before = settings.model.page_marker();
+                let action = settings.model.click(index, &view);
+                if settings.model.page_marker() != before {
+                    settings.clicks_after = Some(now + PAGE_CHANGE_CLICK_GUARD);
+                }
+                self.apply_settings(event_loop, action);
+            }
+        }
     }
 
     fn request_settings_test(live: &LivePet, id: &str) -> bool {
@@ -623,24 +861,49 @@ impl PopupApp {
                 self.refresh_tray();
             }
             SettingsAction::SetInterval(minutes) => {
-                self.on_menu(event_loop, &format!("interval-{minutes}"));
+                self.apply_settings_menu(
+                    event_loop,
+                    &format!("interval-{minutes}"),
+                    Row::CheckEvery,
+                );
             }
             SettingsAction::SetStartAtLogin(enabled) => {
-                if let Err(err) = crate::autostart::set_enabled(enabled) {
-                    eprintln!("stardust: {err}");
+                let applied = Self::apply_start_at_login_setting(
+                    &mut self.start_at_login,
+                    enabled,
+                    |value| crate::autostart::set_enabled(value).map_err(|err| err.to_string()),
+                    crate::autostart::is_enabled,
+                );
+                match applied {
+                    Ok(()) => self.settings_errors.clear_row(Row::StartAtLogin),
+                    Err(err) => {
+                        eprintln!("stardust: {err}");
+                        self.settings_errors
+                            .set_row(Row::StartAtLogin, settings_ui::InlineError::StartAtLogin);
+                    }
                 }
-                self.start_at_login = crate::autostart::is_enabled();
             }
             SettingsAction::SetCharacterVisible(visible) => {
-                self.update_config(|config| config.set_character_visible(visible));
+                let saved = self.update_config(|config| {
+                    config.set_character_visible(visible);
+                    Ok(())
+                });
+                match saved {
+                    Ok(()) => self.settings_errors.clear_row(Row::ShowCharacter),
+                    Err(err) => {
+                        eprintln!("stardust: could not save character visibility: {err}");
+                        self.settings_errors
+                            .set_row(Row::ShowCharacter, settings_ui::InlineError::Save);
+                    }
+                }
                 self.sync_character(event_loop);
             }
             SettingsAction::SetSkin(skin) => {
-                self.on_menu(event_loop, skin.menu_id());
+                self.apply_settings_menu(event_loop, skin.menu_id(), Row::PetSkin);
                 self.redraw_character();
             }
             SettingsAction::SetScale(scale) => {
-                self.on_menu(event_loop, scale.menu_id());
+                self.apply_settings_menu(event_loop, scale.menu_id(), Row::PetSize);
                 self.redraw_character();
             }
             SettingsAction::SetIntegration { id, on } => self.set_integration(&id, on, None),
@@ -656,17 +919,53 @@ impl PopupApp {
         self.redraw_settings();
     }
 
-    fn update_config(&self, change: impl FnOnce(&mut Config)) {
+    fn apply_settings_menu(&mut self, event_loop: &ActiveEventLoop, id: &str, row: Row) {
+        let now = Utc::now();
+        let mut effect = MenuEffect::None;
+        let saved = self.update_config(|config| {
+            effect = apply_menu(config, id, now).map_err(ConfigError::from)?;
+            Ok(())
+        });
+        match saved {
+            Ok(()) => {
+                self.settings_errors.clear_row(row);
+                if matches!(effect, MenuEffect::Refresh) {
+                    self.refresh_monitors(event_loop);
+                    self.sync_character(event_loop);
+                    self.refresh_tray();
+                }
+            }
+            Err(err) => {
+                eprintln!("stardust: could not save config: {err}");
+                self.settings_errors
+                    .set_row(row, settings_ui::InlineError::Save);
+            }
+        }
+    }
+
+    /// Apply an autostart change. `current` is only written after the write
+    /// succeeds, so a failure leaves the value the user saw.
+    fn apply_start_at_login_setting<E>(
+        current: &mut bool,
+        requested: bool,
+        set_enabled: impl FnOnce(bool) -> Result<(), E>,
+        read_enabled: impl FnOnce() -> bool,
+    ) -> Result<(), E> {
+        set_enabled(requested)?;
+        *current = read_enabled();
+        Ok(())
+    }
+
+    fn update_config(
+        &self,
+        change: impl FnOnce(&mut Config) -> Result<(), ConfigError>,
+    ) -> Result<(), ConfigError> {
         let mut config = self
             .session
             .config
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        config.adopt_saved_integrations(&self.session.config_path);
-        change(&mut config);
-        if let Err(err) = save_config(&self.session.config_path, &config) {
-            eprintln!("stardust: could not save config: {err}");
-        }
+        save_config_change(&mut config, &self.session.config_path, change)
     }
 
     fn auto_sign_in(&self) -> bool {
@@ -697,8 +996,13 @@ impl PopupApp {
         }
         match crate::signin::session() {
             SessionRead::Usable { until } => self.found_session(until),
-            SessionRead::Missing => self.open_sign_in_window(event_loop, false),
-            SessionRead::Unreadable => self.open_sign_in_window(event_loop, true),
+            SessionRead::Missing => self.open_sign_in_window(event_loop, SignInStart::Normal),
+            SessionRead::Unreadable => {
+                self.open_sign_in_window(event_loop, SignInStart::KeychainUnreadable)
+            }
+            SessionRead::Unavailable => {
+                self.open_sign_in_window(event_loop, SignInStart::KeychainUnavailable)
+            }
         }
     }
 
@@ -713,7 +1017,7 @@ impl PopupApp {
         self.on_sign_in(SignInUpdate::Done);
     }
 
-    fn open_sign_in_window(&mut self, event_loop: &ActiveEventLoop, keychain_unreadable: bool) {
+    fn open_sign_in_window(&mut self, event_loop: &ActiveEventLoop, start: SignInStart) {
         let now = Instant::now();
         let host = server_host(
             &self
@@ -722,32 +1026,45 @@ impl PopupApp {
                 .lock()
                 .unwrap_or_else(|err| err.into_inner()),
         );
-        let model = if keychain_unreadable {
-            SignInModel::keychain_unreadable(host, now)
-        } else {
-            SignInModel::requesting(host, now)
+        let model = match start {
+            SignInStart::Normal => SignInModel::requesting(host, now),
+            SignInStart::KeychainUnreadable => SignInModel::keychain_unreadable(host, now),
+            SignInStart::KeychainUnavailable => SignInModel::keychain_unavailable(host, now),
         };
-        let scale = text_scale(self.session.live.scale_factor());
-        let (width, height) = settings_size(SETTINGS_COLUMNS, model.max_lines() as u32, scale);
+        let lines = model.lines(now, self.language());
+        let logical_height = sign_in_ui::logical_height_for_lines(&lines, &self.fonts);
         let monitor = self.monitors.first().copied().unwrap_or(ScreenRect {
             x: 0,
             y: 0,
             width: 1280,
             height: 800,
         });
+        let scale = monitor_scale(event_loop, monitor);
+        let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
         let origin = centered(monitor, width, height);
         let title = model.title(self.language());
         let attributes = Window::default_attributes()
             .with_title(title.as_str())
-            .with_decorations(true)
+            .with_decorations(false)
             .with_resizable(false)
+            .with_transparent(true)
             .with_active(true)
             .with_position(PhysicalPosition::new(origin.x, origin.y))
             .with_inner_size(PhysicalSize::new(width, height));
         match self.surface_for(event_loop, attributes) {
-            Ok(surface) => {
+            Ok(mut surface) => {
+                let scale = window_scale(surface.window());
+                let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
+                let origin = centered(monitor, width, height);
+                let _ = surface
+                    .window()
+                    .request_inner_size(PhysicalSize::new(width, height));
+                surface
+                    .window()
+                    .set_outer_position(PhysicalPosition::new(origin.x, origin.y));
+                let _ = resize_surface(&mut surface);
                 surface.window().request_redraw();
-                let attempt = if keychain_unreadable {
+                let attempt = if start != SignInStart::Normal {
                     self.session
                         .live
                         .apply_session(SessionEvent::KeychainUnavailable, Utc::now());
@@ -783,7 +1100,10 @@ impl PopupApp {
                     surface,
                     model,
                     attempt,
+                    cursor_x: -1.0,
                     cursor_y: -1.0,
+                    layout: sign_in_ui::SignInLayout::default(),
+                    pressed: None,
                     clipboard: None,
                     title,
                     next_tick: None,
@@ -832,18 +1152,50 @@ impl PopupApp {
             window.surface.window().set_title(&title);
             window.title = title;
         }
+        let lines = window.model.lines(now, language);
+        let logical_height = sign_in_ui::logical_height_for_lines(&lines, &self.fonts);
+        let scale = window_scale(window.surface.window());
+        let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
+        let current = window.surface.window().inner_size();
+        if current.width != width || current.height != height {
+            let _ = window
+                .surface
+                .window()
+                .request_inner_size(PhysicalSize::new(width, height));
+        }
         window.next_tick = window.model.next_wake(now);
         window.surface.window().request_redraw();
     }
 
     fn paint_sign_in_window(&mut self) {
         let language = self.language();
-        let scale = text_scale(self.session.live.scale_factor());
         let Some(window) = self.sign_in_window.as_mut() else {
             return;
         };
+        if resize_surface(&mut window.surface).is_err() {
+            return;
+        }
+        let scale = window_scale(window.surface.window());
+        let theme = match window.surface.window().theme() {
+            Some(winit::window::Theme::Dark) => DARK,
+            _ => LIGHT,
+        };
         let lines = window.model.lines(Instant::now(), language);
-        paint_sign_in(&mut window.surface, &self.painter, &lines, scale);
+        let Ok(mut buffer) = window.surface.buffer_mut() else {
+            return;
+        };
+        let width = buffer.width().get();
+        let height = buffer.height().get();
+        window.layout = sign_in_ui::paint_sign_in(
+            &mut buffer,
+            width,
+            height,
+            scale,
+            theme,
+            &self.fonts,
+            &lines,
+        );
+        let _ = buffer.present();
     }
 
     fn on_sign_in_window_key(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
@@ -858,18 +1210,48 @@ impl PopupApp {
         };
         let action = window.model.handle_key(key, Instant::now());
         self.apply_sign_in_window(event_loop, action);
+        self.redraw_sign_in_window();
     }
 
-    fn on_sign_in_window_click(&mut self, event_loop: &ActiveEventLoop) {
-        let scale = text_scale(self.session.live.scale_factor());
+    fn press_sign_in_window(&mut self) {
         let Some(window) = self.sign_in_window.as_mut() else {
             return;
         };
-        let Some(index) = line_at(window.cursor_y, scale) else {
+        if cursor_known(window.cursor_x, window.cursor_y) {
+            window.model.pointer_down();
+            window.pressed = sign_in_press_at(window);
+        } else {
+            window.pressed = None;
+        }
+        self.redraw_sign_in_window();
+    }
+
+    fn release_sign_in_window(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(window) = self.sign_in_window.as_ref() else {
             return;
         };
-        let action = window.model.click(index, Instant::now());
-        self.apply_sign_in_window(event_loop, action);
+        let pressed = window.pressed;
+        let released = sign_in_press_at(window);
+        if let Some(window) = self.sign_in_window.as_mut() {
+            window.pressed = None;
+        }
+        if let Some(target) = released_target(pressed, released) {
+            self.activate_sign_in_target(event_loop, target);
+        }
+        self.redraw_sign_in_window();
+    }
+
+    fn activate_sign_in_target(&mut self, event_loop: &ActiveEventLoop, target: SignInPress) {
+        match target {
+            SignInPress::Close => self.close_sign_in_window(event_loop),
+            SignInPress::Line(index) => {
+                let Some(window) = self.sign_in_window.as_mut() else {
+                    return;
+                };
+                let action = window.model.click(index, Instant::now());
+                self.apply_sign_in_window(event_loop, action);
+            }
+        }
     }
 
     fn apply_sign_in_window(&mut self, event_loop: &ActiveEventLoop, action: SignInAction) {
@@ -917,7 +1299,7 @@ impl PopupApp {
                     self.close_sign_in_window(event_loop);
                     return true;
                 }
-                SessionRead::Unreadable => return false,
+                SessionRead::Unreadable | SessionRead::Unavailable => return false,
                 SessionRead::Missing => {}
             }
         }
@@ -1475,11 +1857,15 @@ impl ApplicationHandler<Wake> for PopupApp {
                 }
                 LaunchWindow::SignIn => {
                     self.pending_first_run = !onboarded;
-                    self.open_sign_in_window(event_loop, false);
+                    self.open_sign_in_window(event_loop, SignInStart::Normal);
                 }
                 LaunchWindow::KeychainUnreadable => {
                     self.pending_first_run = !onboarded;
-                    self.open_sign_in_window(event_loop, true);
+                    self.open_sign_in_window(event_loop, SignInStart::KeychainUnreadable);
+                }
+                LaunchWindow::KeychainUnavailable => {
+                    self.pending_first_run = !onboarded;
+                    self.open_sign_in_window(event_loop, SignInStart::KeychainUnavailable);
                 }
             }
         }
@@ -1507,14 +1893,31 @@ impl ApplicationHandler<Wake> for PopupApp {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(window) = self.sign_in_window.as_mut() {
-                        window.cursor_y = position.y;
+                        let scale = window_scale(window.surface.window());
+                        (window.cursor_x, window.cursor_y) = logical_cursor(position, scale);
                     }
                 }
+                WindowEvent::CursorLeft { .. } => {
+                    if let Some(window) = self.sign_in_window.as_mut() {
+                        window.cursor_x = -1.0;
+                        window.cursor_y = -1.0;
+                        window.pressed = None;
+                    }
+                }
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    self.redraw_sign_in_window();
+                }
                 WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
+                    state,
                     button: MouseButton::Left,
                     ..
-                } => self.on_sign_in_window_click(event_loop),
+                } => match state {
+                    ElementState::Pressed => {
+                        self.press_sign_in_window();
+                        self.drag_sign_in_title();
+                    }
+                    ElementState::Released => self.release_sign_in_window(event_loop),
+                },
                 _ => {}
             }
             return;
@@ -1532,14 +1935,33 @@ impl ApplicationHandler<Wake> for PopupApp {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(settings) = self.settings.as_mut() {
-                        settings.cursor_y = position.y;
+                        let scale = window_scale(settings.surface.window());
+                        (settings.cursor_x, settings.cursor_y) = logical_cursor(position, scale);
                     }
+                    self.redraw_settings();
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    if let Some(settings) = self.settings.as_mut() {
+                        settings.cursor_x = -1.0;
+                        settings.cursor_y = -1.0;
+                        settings.pressed = None;
+                    }
+                    self.redraw_settings();
+                }
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    self.redraw_settings();
                 }
                 WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
+                    state,
                     button: MouseButton::Left,
                     ..
-                } => self.on_settings_click(event_loop),
+                } => match state {
+                    ElementState::Pressed => {
+                        self.press_settings();
+                        self.drag_settings_title();
+                    }
+                    ElementState::Released => self.release_settings(event_loop),
+                },
                 _ => {}
             }
             return;
@@ -1674,6 +2096,44 @@ impl ApplicationHandler<Wake> for PopupApp {
         let wake_at = sign_in_wake.map_or(wake_at, |at| at.min(wake_at));
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake_at));
     }
+}
+
+/// A usable window scale. Windows and macOS can report a fractional value.
+fn usable_scale(scale: f64) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale as f32
+    } else {
+        1.0
+    }
+}
+
+fn window_scale(window: &Window) -> f32 {
+    usable_scale(window.scale_factor())
+}
+
+/// Pick the scale of the monitor the new window asks for. The window's own
+/// scale is authoritative as soon as winit has created it.
+fn monitor_scale(event_loop: &ActiveEventLoop, monitor: ScreenRect) -> f32 {
+    event_loop
+        .available_monitors()
+        .find(|candidate| {
+            let position = candidate.position();
+            let size = candidate.size();
+            ScreenRect {
+                x: position.x,
+                y: position.y,
+                width: size.width,
+                height: size.height,
+            } == monitor
+        })
+        .map(|found| usable_scale(found.scale_factor()))
+        .unwrap_or(1.0)
+}
+
+/// CursorMoved is physical. The layout and hit targets are logical.
+fn logical_cursor(position: PhysicalPosition<f64>, scale: f32) -> (f32, f32) {
+    let scale = usable_scale(scale as f64) as f64;
+    ((position.x / scale) as f32, (position.y / scale) as f32)
 }
 
 /// The HelloOrbit host, without a scheme.
@@ -1840,160 +2300,29 @@ fn open_details(config: &stardust_core::config::Config, url: &str) -> OpenOutcom
     }
 }
 
-/// Settings window size for `columns` cells by `rows` lines.
-fn settings_size(columns: u32, rows: u32, scale: u32) -> (u32, u32) {
-    let pad = font::PAD * scale / 2;
-    (
-        pad * 2 + columns * font::CELL_W * scale,
-        pad * 2 + rows * line_height(scale),
-    )
-}
-
-fn line_height(scale: u32) -> u32 {
-    (font::CELL_H + LINE_GAP) * scale
-}
-
-/// Which settings line is under a cursor `y`, in window pixels.
-fn line_at(y: f64, scale: u32) -> Option<usize> {
-    let pad = f64::from(font::PAD * scale / 2);
-    if !y.is_finite() || y < pad {
-        return None;
-    }
-    Some(((y - pad) / f64::from(line_height(scale))) as usize)
-}
-
 fn centered(monitor: ScreenRect, width: u32, height: u32) -> ScreenPoint {
     let x = monitor.x + (i64::from(monitor.width) - i64::from(width)).max(0) as i32 / 2;
     let y = monitor.y + (i64::from(monitor.height) - i64::from(height)).max(0) as i32 / 2;
     ScreenPoint { x, y }
 }
 
-fn paint_settings(surface: &mut SbSurface, painter: &Painter, lines: &[Line], scale: u32) {
-    if resize_surface(surface).is_err() {
-        return;
-    }
-    let Ok(mut buffer) = surface.buffer_mut() else {
-        return;
-    };
-    let width = buffer.width().get();
-    let height = buffer.height().get();
-    for pixel in buffer.iter_mut() {
-        *pixel = SETTINGS_BACKGROUND;
-    }
-    let pad = font::PAD * scale / 2;
-    for (index, line) in lines.iter().enumerate() {
-        let top = pad + index as u32 * line_height(scale);
-        let color = match (line.kind, line.focused) {
-            (_, true) => {
-                let fill_top = top.saturating_sub(LINE_GAP * scale / 2);
-                let fill_bottom = (fill_top + line_height(scale)).min(height);
-                for y in fill_top..fill_bottom {
-                    for x in pad / 2..width.saturating_sub(pad / 2) {
-                        buffer[(y * width + x) as usize] = SETTINGS_FOCUS_FILL;
-                    }
-                }
-                SETTINGS_FOCUS_TEXT
-            }
-            (LineKind::Info | LineKind::Hint, false) => SETTINGS_MUTED_TEXT,
-            (LineKind::Title | LineKind::Row(_) | LineKind::Panel(_), false) => SETTINGS_TEXT,
-        };
-        let pen = Pen {
-            x: pad as i32,
-            y: top as i32,
-            color,
-            scale,
-        };
-        painter.draw(&mut buffer, width, &line.text, pen, SETTINGS_COLUMNS);
-    }
-    let _ = buffer.present();
-}
-
-fn paint_sign_in(surface: &mut SbSurface, painter: &Painter, lines: &[SignInLine], scale: u32) {
-    if resize_surface(surface).is_err() {
-        return;
-    }
-    let Ok(mut buffer) = surface.buffer_mut() else {
-        return;
-    };
-    let width = buffer.width().get();
-    let height = buffer.height().get();
-    draw_sign_in(&mut buffer, width, height, painter, lines, scale);
-    let _ = buffer.present();
-}
-
-/// Draw the sign-in window. Same layout as the settings window, so
-/// [`line_at`] maps a click to a line, with the code drawn at twice the scale
-/// across its own line and the empty one below it.
-fn draw_sign_in(
-    buffer: &mut [u32],
-    width: u32,
-    height: u32,
-    painter: &Painter,
-    lines: &[SignInLine],
-    scale: u32,
-) {
-    buffer.fill(SETTINGS_BACKGROUND);
-    let pad = font::PAD * scale / 2;
-    for (index, line) in lines.iter().enumerate() {
-        let top = pad + index as u32 * line_height(scale);
-        let mut color = match line.kind {
-            SignInLineKind::Blank | SignInLineKind::CodeGap => continue,
-            SignInLineKind::Code => {
-                let large = scale * 2;
-                let text_width = font::text_columns(&line.text) * font::CELL_W * large;
-                let pen = Pen {
-                    x: (width.saturating_sub(text_width) / 2) as i32,
-                    y: top as i32,
-                    color: SETTINGS_TEXT,
-                    scale: large,
-                };
-                painter.draw_extended(buffer, width, &line.text, pen, SETTINGS_COLUMNS / 2);
-                continue;
-            }
-            SignInLineKind::Hint => SETTINGS_MUTED_TEXT,
-            SignInLineKind::Title | SignInLineKind::Info | SignInLineKind::Row(_) => SETTINGS_TEXT,
-        };
-        if line.focused {
-            let fill_top = top.saturating_sub(LINE_GAP * scale / 2);
-            let fill_bottom = (fill_top + line_height(scale)).min(height);
-            for y in fill_top..fill_bottom {
-                for x in pad / 2..width.saturating_sub(pad / 2) {
-                    buffer[(y * width + x) as usize] = SETTINGS_FOCUS_FILL;
-                }
-            }
-            color = SETTINGS_FOCUS_TEXT;
-        }
-        let pen = Pen {
-            x: pad as i32,
-            y: top as i32,
-            color,
-            scale,
-        };
-        painter.draw_extended(buffer, width, &line.text, pen, SETTINGS_COLUMNS);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        centered, draw_sign_in, line_at, settings_size, sign_in_stage_for, PopupApp, LINE_GAP,
-        SETTINGS_COLUMNS,
+        centered, cursor_known, logical_cursor, released_target, save_config_change,
+        sign_in_stage_for, PopupApp,
     };
-    use crate::font::{Painter, CELL_H, PAD};
     use crate::live::LivePet;
-    use stardust_core::a11y::{
-        SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL, SETTINGS_FOCUS_TEXT, SETTINGS_TEXT,
-    };
+    use crate::ui::{Theme, DARK, LIGHT};
     use stardust_core::connect::{FlowPhase, IssuedCode};
     use stardust_core::delivery::Outcome;
     use stardust_core::i18n::Language;
     use stardust_core::position::{ScreenPoint, ScreenRect};
     use stardust_core::session_state::{Session, SessionEvent};
     use stardust_core::settings::SignInStage;
-    use stardust_core::signin_window::{
-        SignInEnd, SignInLineKind, SignInModel, SignInRow, COLUMNS,
-    };
+    use stardust_core::signin_window::{SignInEnd, SignInLineKind, SignInModel, SignInRow};
     use std::time::{Duration, Instant};
+    use winit::dpi::PhysicalPosition;
 
     fn issued() -> IssuedCode {
         IssuedCode {
@@ -2005,12 +2334,92 @@ mod tests {
         }
     }
 
-    fn sign_in_pixels(model: &SignInModel, now: Instant, scale: u32) -> (Vec<u32>, u32, u32) {
-        let (width, height) = settings_size(SETTINGS_COLUMNS, model.max_lines() as u32, scale);
-        let mut buffer = vec![0_u32; (width * height) as usize];
+    fn waiting(t0: Instant) -> SignInModel {
+        let mut model = SignInModel::requesting("helloorbit.app", t0);
+        model.on_code(issued(), Duration::from_secs(582), t0);
+        model
+    }
+
+    fn all_sign_in_states(t0: Instant) -> Vec<(&'static str, SignInModel)> {
+        let waiting = waiting(t0);
+        let mut copied = waiting.clone();
+        copied.note_copied(true);
+        let mut copy_failed = waiting.clone();
+        copy_failed.note_copied(false);
+        let mut browser_failed = waiting.clone();
+        browser_failed.note_browser_failed();
+        let mut reconnecting = waiting.clone();
+        reconnecting.on_connection("ABCD-EFGH", false);
+        let mut signed_in = waiting.clone();
+        signed_in.on_signed_in(t0);
+        let mut denied = waiting.clone();
+        denied.on_end(SignInEnd::Denied, t0);
+        let mut expired = waiting.clone();
+        expired.on_end(SignInEnd::Expired, t0);
+        let mut offline = waiting.clone();
+        offline.on_end(SignInEnd::Offline, t0);
+        let mut unavailable = waiting.clone();
+        unavailable.on_end(SignInEnd::Unavailable, t0);
+        let mut keychain_failed = waiting.clone();
+        keychain_failed.on_end(SignInEnd::KeychainFailed, t0);
+        vec![
+            ("requesting", SignInModel::requesting("helloorbit.app", t0)),
+            ("waiting", waiting),
+            ("copied", copied),
+            ("copy-failed", copy_failed),
+            ("browser-failed", browser_failed),
+            ("reconnecting", reconnecting),
+            ("signed-in", signed_in),
+            ("denied", denied),
+            ("expired", expired),
+            ("offline", offline),
+            ("unavailable", unavailable),
+            ("keychain-failed", keychain_failed),
+            (
+                "keychain-unreadable",
+                SignInModel::keychain_unreadable("helloorbit.app", t0),
+            ),
+            (
+                "keychain-unavailable",
+                SignInModel::keychain_unavailable("helloorbit.app", t0),
+            ),
+        ]
+    }
+
+    fn sign_in_pixels(
+        model: &SignInModel,
+        now: Instant,
+        scale: f32,
+        theme: Theme,
+    ) -> (Vec<u32>, u32, u32, crate::sign_in_ui::SignInLayout) {
         let lines = model.lines(now, Language::English);
-        draw_sign_in(&mut buffer, width, height, &Painter::new(), &lines, scale);
-        (buffer, width, height)
+        let fonts = crate::ui::Fonts::new();
+        let logical_height = crate::sign_in_ui::logical_height_for_lines(&lines, &fonts);
+        let (width, height) = crate::sign_in_ui::physical_size_for_height(scale, logical_height);
+        let mut buffer = vec![0_u32; (width * height) as usize];
+        let layout = crate::sign_in_ui::paint_sign_in(
+            &mut buffer,
+            width,
+            height,
+            scale,
+            theme,
+            &fonts,
+            &lines,
+        );
+        (buffer, width, height, layout)
+    }
+
+    #[test]
+    fn a_mouse_action_needs_release_on_the_pressed_target() {
+        assert_eq!(released_target(Some(7), Some(7)), Some(7));
+        assert_eq!(released_target(Some(7), Some(8)), None);
+        assert_eq!(released_target(Some(7), None), None);
+        assert_eq!(released_target(None, Some(7)), None);
+        assert!(cursor_known(0.0, 0.0));
+        assert!(cursor_known(24.0, 52.0));
+        assert!(!cursor_known(-1.0, 20.0));
+        assert!(!cursor_known(f32::NAN, 20.0));
+        assert!(!cursor_known(f32::INFINITY, 20.0));
     }
 
     #[test]
@@ -2020,6 +2429,121 @@ mod tests {
         assert!(PopupApp::request_settings_test(&live, "ops"));
         assert_eq!(live.take_tests(), ["ops".to_string()]);
         assert_eq!(live.delivery().get("ops"), Some(Outcome::TestSending));
+    }
+
+    #[test]
+    fn settings_changes_are_read_back_from_the_saved_file() {
+        use stardust_core::config::{load_config, save_config, Config};
+        use stardust_core::integrations::IntegrationKind;
+        use stardust_core::pet::{PetScale, PetSkin};
+
+        let dir = std::env::temp_dir().join(format!(
+            "stardust-settings-readback-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut config = Config::default_for("UTC").unwrap();
+        config.set_feature(stardust_core::config::Feature::IntegrationsPanel, true);
+        config
+            .add_integration(IntegrationKind::SlackIncoming, "ops")
+            .unwrap();
+        save_config(&path, &config).unwrap();
+
+        save_config_change(&mut config, &path, |config| {
+            let now = chrono::Utc::now();
+            crate::actions::apply_menu(config, "interval-30", now)?;
+            crate::actions::apply_menu(config, PetSkin::Star.menu_id(), now)?;
+            crate::actions::apply_menu(config, PetScale::X3.menu_id(), now)?;
+            config.set_character_visible(true);
+            config.set_integration_enabled("ops", true)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let loaded = load_config(&path).unwrap().unwrap();
+        assert_eq!(loaded, config);
+        assert_eq!(loaded.schedule().interval_minutes(), Some(30));
+        assert!(loaded.character_visible());
+        assert_eq!(loaded.pet_skin(), PetSkin::Star);
+        assert_eq!(loaded.pet_scale(), PetScale::X3);
+        assert!(loaded.integrations()[0].enabled);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_save_restores_the_whole_config_and_leaves_the_file() {
+        use stardust_core::config::{load_config, save_config, Config, Feature};
+        use stardust_core::integrations::IntegrationKind;
+        use stardust_core::pet::{PetScale, PetSkin};
+
+        let dir = std::env::temp_dir().join(format!(
+            "stardust-settings-rollback-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut on_disk = Config::default_for("UTC").unwrap();
+        on_disk.set_feature(Feature::IntegrationsPanel, true);
+        on_disk
+            .add_integration(IntegrationKind::SlackIncoming, "disk")
+            .unwrap();
+        save_config(&path, &on_disk).unwrap();
+
+        // The running copy has its own integration list. The save adopts the
+        // file's list before changing it, so a failure must put both back.
+        let mut running = Config::default_for("UTC").unwrap();
+        running.set_feature(Feature::IntegrationsPanel, true);
+        running
+            .add_integration(IntegrationKind::PagerDuty, "running")
+            .unwrap();
+        running.set_character_visible(false);
+        let before = running.clone();
+        std::fs::create_dir(path.with_file_name("config.json.tmp")).unwrap();
+
+        let saved = save_config_change(&mut running, &path, |config| {
+            config.set_character_visible(true);
+            config.set_pet_skin(PetSkin::Star);
+            config.set_pet_scale(PetScale::X3);
+            Ok(())
+        });
+
+        assert!(saved.is_err());
+        assert_eq!(running, before);
+        assert_eq!(load_config(&path).unwrap().unwrap(), on_disk);
+
+        // A validation failure also restores the list adopted from disk.
+        let invalid = save_config_change(&mut running, &path, |config| {
+            config.set_character_visible(true);
+            config.set_integration_enabled("missing", true)?;
+            Ok(())
+        });
+        assert!(invalid.is_err());
+        assert_eq!(running, before);
+        assert_eq!(load_config(&path).unwrap().unwrap(), on_disk);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_start_at_login_change_keeps_the_old_value() {
+        let mut current = true;
+        let failed = PopupApp::apply_start_at_login_setting(
+            &mut current,
+            false,
+            |_| Err::<(), &str>("no"),
+            || false,
+        );
+        assert!(failed.is_err());
+        assert!(current, "a failed write must not flip the visible switch");
+
+        let applied = PopupApp::apply_start_at_login_setting(
+            &mut current,
+            false,
+            |_| Ok::<(), &str>(()),
+            || false,
+        );
+        assert!(applied.is_ok());
+        assert!(!current);
     }
 
     #[test]
@@ -2068,66 +2592,132 @@ mod tests {
     }
 
     #[test]
-    fn the_sign_in_window_fits_the_columns_the_model_writes_for() {
-        assert_eq!(COLUMNS as u32, SETTINGS_COLUMNS);
+    fn the_sign_in_window_fits_the_logical_layout_at_each_scale() {
+        let t0 = Instant::now();
+        for (_, model) in all_sign_in_states(t0) {
+            for scale in [1.0, 1.5, 2.0] {
+                let (_, width, height, layout) = sign_in_pixels(&model, t0, scale, LIGHT);
+                let lines = model.lines(t0, Language::English);
+                let logical_height =
+                    crate::sign_in_ui::logical_height_for_lines(&lines, &crate::ui::Fonts::new());
+                assert_eq!(
+                    (width, height),
+                    crate::sign_in_ui::physical_size_for_height(scale, logical_height)
+                );
+                assert!(layout.targets.iter().all(|target| {
+                    target.rect.right() <= crate::sign_in_ui::LOGICAL_WIDTH
+                        && target.rect.bottom() <= logical_height
+                }));
+            }
+        }
     }
 
     #[test]
     fn the_sign_in_window_draws_the_code_large_and_marks_the_focused_row() {
         let t0 = Instant::now();
-        let mut model = SignInModel::requesting("helloorbit.app", t0);
-        model.on_code(issued(), Duration::from_secs(582), t0);
-        let scale = 2;
-        let (pixels, width, height) = sign_in_pixels(&model, t0, scale);
-        assert!(pixels.contains(&SETTINGS_BACKGROUND));
-        assert!(pixels.contains(&SETTINGS_TEXT));
-        assert!(pixels.contains(&SETTINGS_FOCUS_FILL));
-        assert!(pixels.contains(&SETTINGS_FOCUS_TEXT));
+        let mut model = waiting(t0);
+        model.handle_key(
+            stardust_core::settings::Key::Tab,
+            t0 + Duration::from_secs(1),
+        );
+        let scale = 2.0;
+        let (pixels, width, _, layout) = sign_in_pixels(&model, t0, scale, LIGHT);
+        assert!(pixels.contains(&LIGHT.background));
+        assert!(pixels.contains(&LIGHT.heading));
+        assert!(pixels.contains(&LIGHT.primary));
+        assert!(pixels.contains(&LIGHT.focus));
 
         let lines = model.lines(t0, Language::English);
-        let step = (CELL_H + LINE_GAP) * scale;
-        let top_of = |index: usize| PAD * scale / 2 + index as u32 * step;
-        let row_has_ink =
-            |y: u32, color: u32| (0..width).any(|x| pixels[(y * width + x) as usize] == color);
-
         let code_at = lines
             .iter()
             .position(|line| line.kind == SignInLineKind::Code)
             .unwrap();
-        assert_eq!(lines[code_at + 1].kind, SignInLineKind::CodeGap);
-        let tallest = (top_of(code_at)..top_of(code_at + 2))
-            .filter(|y| row_has_ink(*y, SETTINGS_TEXT))
+        assert_eq!(
+            lines[code_at + 1].kind,
+            SignInLineKind::Row(SignInRow::Open)
+        );
+        let code = layout.rect_for_line(code_at).unwrap();
+        let left = (code.x * scale) as u32;
+        let right = (code.right() * scale).ceil() as u32;
+        let top = (code.y * scale) as u32;
+        let bottom = (code.bottom() * scale).ceil() as u32;
+        let row_has_ink =
+            |y: u32, color: u32| (left..right).any(|x| pixels[(y * width + x) as usize] == color);
+        let tallest = (top..bottom)
+            .filter(|y| row_has_ink(*y, LIGHT.heading))
             .count() as u32;
         assert!(
-            tallest > CELL_H * scale,
-            "{tallest} px is taller than one line of text"
+            tallest > 7 * scale as u32,
+            "{tallest} px is taller than one line of bitmap text"
         );
 
         let focused_at = lines.iter().position(|line| line.focused).unwrap();
-        assert_eq!(lines[focused_at].kind, SignInLineKind::Row(SignInRow::Open));
-        assert!(row_has_ink(top_of(focused_at), SETTINGS_FOCUS_FILL));
-        let last_line = top_of(lines.len() - 1) + step;
-        assert!(last_line <= height, "{last_line} fits in {height}");
+        assert_eq!(lines[focused_at].kind, SignInLineKind::Row(SignInRow::Copy));
+        let target = layout.target_for_line(focused_at).unwrap();
+        let ring = target.rect.outset(3.0);
+        let ring_left = (ring.x * scale).floor().max(0.0) as u32;
+        let ring_right = (ring.right() * scale).ceil() as u32;
+        let ring_top = (ring.y * scale).floor().max(0.0) as u32;
+        let ring_bottom = (ring.bottom() * scale).ceil() as u32;
+        assert!((ring_top..ring_bottom).any(|y| {
+            (ring_left..ring_right).any(|x| pixels[(y * width + x) as usize] == LIGHT.focus)
+        }));
+    }
+
+    #[test]
+    fn the_sign_in_window_draws_each_state_in_both_themes() {
+        let t0 = Instant::now();
+        for (name, model) in all_sign_in_states(t0) {
+            for theme in [LIGHT, DARK] {
+                let (pixels, _, _, layout) = sign_in_pixels(&model, t0, 1.5, theme);
+                assert!(pixels.contains(&theme.background), "{name}");
+                assert!(pixels.contains(&theme.heading), "{name}");
+                let expected_primary = 1;
+                assert_eq!(layout.primary_count(), expected_primary, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_settings_window_maps_the_documented_keys() {
+        use stardust_core::settings::Key;
+        use winit::keyboard::{Key as WinitKey, NamedKey};
+
+        let key = |named, shift| super::window_key(&WinitKey::Named(named), shift);
+        assert_eq!(key(NamedKey::Tab, false), Some(Key::Tab));
+        assert_eq!(key(NamedKey::Tab, true), Some(Key::BackTab));
+        assert_eq!(key(NamedKey::ArrowUp, false), Some(Key::Up));
+        assert_eq!(key(NamedKey::ArrowDown, false), Some(Key::Down));
+        assert_eq!(key(NamedKey::ArrowLeft, false), Some(Key::Left));
+        assert_eq!(key(NamedKey::ArrowRight, false), Some(Key::Right));
+        assert_eq!(key(NamedKey::Enter, false), Some(Key::Activate));
+        assert_eq!(key(NamedKey::Space, false), Some(Key::Activate));
+        assert_eq!(key(NamedKey::Escape, false), Some(Key::Escape));
     }
 
     #[test]
     fn a_click_on_a_drawn_row_maps_back_to_that_row() {
         let t0 = Instant::now();
         let after = t0 + Duration::from_secs(1);
-        let mut model = SignInModel::requesting("helloorbit.app", t0);
-        model.on_code(issued(), Duration::from_secs(582), t0);
-        let scale = 3;
+        let mut model = waiting(t0);
         let lines = model.lines(after, Language::English);
-        let cancel_at = lines
+        let open_at = lines
             .iter()
-            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Cancel))
+            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Open))
             .unwrap();
-        let y = f64::from(PAD * scale / 2 + cancel_at as u32 * (CELL_H + LINE_GAP) * scale) + 1.0;
-        assert_eq!(line_at(y, scale), Some(cancel_at));
+        let (_, _, _, layout) = sign_in_pixels(&model, after, 3.0, LIGHT);
+        let target = layout.target_for_line(open_at).unwrap();
         assert_eq!(
-            model.click(cancel_at, after),
-            stardust_core::signin_window::SignInAction::Close
+            layout.hit(
+                target.rect.x + target.rect.w / 2.0,
+                target.rect.y + target.rect.h / 2.0
+            ),
+            Some(open_at)
         );
+        assert!(matches!(
+            model.click(open_at, after),
+            stardust_core::signin_window::SignInAction::Open(_)
+        ));
     }
 
     /// Writes what each state looks like, to look at by eye. Nothing else in
@@ -2139,39 +2729,24 @@ mod tests {
         let dir = std::env::temp_dir().join("stardust-sign-in-preview");
         std::fs::create_dir_all(&dir).unwrap();
         let t0 = Instant::now();
-        let mut waiting = SignInModel::requesting("helloorbit.app", t0);
-        waiting.on_code(issued(), Duration::from_secs(582), t0);
-        let mut reconnecting = waiting.clone();
-        reconnecting.on_connection("ABCD-EFGH", false);
-        let mut denied = waiting.clone();
-        denied.on_end(SignInEnd::Denied, t0);
-        let mut keychain_failed = waiting.clone();
-        keychain_failed.on_end(SignInEnd::KeychainFailed, t0);
-        let mut signed_in = waiting.clone();
-        signed_in.on_signed_in(t0);
-        let states = [
-            ("requesting", SignInModel::requesting("helloorbit.app", t0)),
-            ("waiting", waiting),
-            ("reconnecting", reconnecting),
-            ("denied", denied),
-            ("keychain-failed", keychain_failed),
-            ("signed-in", signed_in),
-        ];
-        for (name, model) in states {
-            let (pixels, width, height) = sign_in_pixels(&model, t0, 2);
-            let rgba: Vec<u8> = pixels
-                .iter()
-                .flat_map(|pixel| {
-                    let [_, red, green, blue] = pixel.to_be_bytes();
-                    [red, green, blue, 255]
-                })
-                .collect();
-            let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
-            let mut encoder = png::Encoder::new(file, width, height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&rgba).unwrap();
+        for (name, model) in all_sign_in_states(t0) {
+            for (theme_name, theme) in [("light", LIGHT), ("dark", DARK)] {
+                let (pixels, width, height, _) = sign_in_pixels(&model, t0, 2.0, theme);
+                let rgba: Vec<u8> = pixels
+                    .iter()
+                    .flat_map(|pixel| {
+                        let [_, red, green, blue] = pixel.to_be_bytes();
+                        [red, green, blue, 255]
+                    })
+                    .collect();
+                let file =
+                    std::fs::File::create(dir.join(format!("{name}-{theme_name}.png"))).unwrap();
+                let mut encoder = png::Encoder::new(file, width, height);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().unwrap();
+                writer.write_image_data(&rgba).unwrap();
+            }
         }
     }
 
@@ -2198,16 +2773,61 @@ mod tests {
     }
 
     #[test]
-    fn settings_lines_map_back_from_the_cursor() {
-        let scale = 2;
-        let (width, height) = settings_size(52, 12, scale);
-        assert!(width > 0 && height > 0);
-        let pad = f64::from(PAD * scale / 2);
-        let step = f64::from((CELL_H + LINE_GAP) * scale);
-        assert_eq!(line_at(pad - 1.0, scale), None);
-        assert_eq!(line_at(pad, scale), Some(0));
-        assert_eq!(line_at(pad + step * 3.0 + 1.0, scale), Some(3));
-        assert_eq!(line_at(f64::NAN, scale), None);
+    fn settings_controls_map_back_from_the_logical_cursor() {
+        use crate::settings_ui::{layout_settings, LOGICAL_HEIGHT, LOGICAL_WIDTH};
+        use stardust_core::pet::{PetScale, PetSkin};
+        use stardust_core::settings::{SettingsModel, SettingsView};
+
+        let model = SettingsModel::new(false);
+        let view = SettingsView {
+            signed_in: true,
+            sign_in: SignInStage::Idle,
+            session_expiry: None,
+            interval_minutes: Some(5),
+            start_at_login: true,
+            start_at_login_available: true,
+            character_visible: true,
+            skin: PetSkin::Astronaut,
+            scale: PetScale::X2,
+            server_host: "helloorbit.app".to_string(),
+            panel: None,
+        };
+        let lines = model.lines(&view, Language::English);
+        let layout = layout_settings(&lines, LOGICAL_WIDTH, LOGICAL_HEIGHT, Language::English);
+        let first = layout.targets.first().unwrap();
+        assert_eq!(
+            layout.hit(
+                first.rect.x + first.rect.w / 2.0,
+                first.rect.y + first.rect.h / 2.0
+            ),
+            Some(first.line)
+        );
+        assert_eq!(layout.hit(-1.0, -1.0), None);
+
+        // The largest monitor scale can belong to another window. Pointer
+        // mapping must follow this window's own scale at every common value.
+        let center_x = first.rect.x + first.rect.w / 2.0;
+        let center_y = first.rect.y + first.rect.h / 2.0;
+        for scale in [1.0, 1.5, 2.0] {
+            let monitor_max = if scale == 2.0 { 1.0 } else { 2.0 };
+            let (x, y) = logical_cursor(
+                PhysicalPosition::new(
+                    f64::from(center_x) * f64::from(scale),
+                    f64::from(center_y) * f64::from(scale),
+                ),
+                scale,
+            );
+            let (other_x, other_y) = logical_cursor(
+                PhysicalPosition::new(
+                    f64::from(center_x) * f64::from(scale),
+                    f64::from(center_y) * f64::from(scale),
+                ),
+                monitor_max,
+            );
+            assert_eq!((x, y), (center_x, center_y));
+            assert_ne!((other_x, other_y), (center_x, center_y));
+            assert_eq!(layout.hit(x, y), Some(first.line));
+        }
     }
 
     #[test]
