@@ -1,0 +1,162 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: windows-x86_64
+            os: windows-latest
+          - name: macos-universal
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@eef61447b9ff4aafe5dcd4e0bbf5d482be7e7871
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: 1.100.0
+
+      - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Build Linux binaries
+        if: matrix.name == 'linux-x86_64'
+        run: cargo build --release --locked -p stardust-open --bins
+
+      - name: Package Linux binaries
+        if: matrix.name == 'linux-x86_64'
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VERSION="${VERSION#v}"
+          mkdir -p dist package
+          cp target/release/helloorbit target/release/helloorbit-mcp target/release/helloorbit-action package/
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md README.md package/
+          tar -C package -czf "dist/helloorbit-${VERSION}-linux-x86_64.tar.gz" .
+
+      - name: Build Windows binaries
+        if: matrix.name == 'windows-x86_64'
+        run: cargo build --release --locked -p stardust-open --bins
+
+      - name: Package Windows binaries
+        if: matrix.name == 'windows-x86_64'
+        shell: pwsh
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          $version = $env:VERSION -replace '^v', ''
+          New-Item -ItemType Directory -Force -Path dist, package | Out-Null
+          Copy-Item target/release/helloorbit.exe, target/release/helloorbit-mcp.exe, target/release/helloorbit-action.exe -Destination package/
+          Copy-Item LICENSE-MIT, LICENSE-APACHE, THIRD_PARTY_NOTICES.md, README.md -Destination package/
+          Compress-Archive -Path package/* -DestinationPath "dist/helloorbit-$version-windows-x86_64.zip"
+
+      - name: Add macOS targets
+        if: matrix.name == 'macos-universal'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build macOS binaries
+        if: matrix.name == 'macos-universal'
+        run: |
+          cargo build --release --locked -p stardust-open --bins --target aarch64-apple-darwin
+          cargo build --release --locked -p stardust-open --bins --target x86_64-apple-darwin
+
+      - name: Package macOS binaries
+        if: matrix.name == 'macos-universal'
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          VERSION="${VERSION#v}"
+          mkdir -p dist package target/universal
+          for binary in helloorbit helloorbit-mcp helloorbit-action; do
+            lipo -create \
+              "target/aarch64-apple-darwin/release/${binary}" \
+              "target/x86_64-apple-darwin/release/${binary}" \
+              -output "target/universal/${binary}"
+            cp "target/universal/${binary}" package/
+          done
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md README.md package/
+          tar -C package -czf "dist/helloorbit-${VERSION}-macos-universal.tar.gz" .
+
+      - name: Attest build provenance
+        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6
+        with:
+          subject-path: dist/*
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign release files
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad
+        with:
+          cosign-release: v2.6.6
+
+      - name: Write checksums and sign release files
+        run: |
+          cd dist
+          sha256sum helloorbit-* > SHA256SUMS
+          for file in helloorbit-* SHA256SUMS; do
+            cosign sign-blob --yes --bundle "${file}.sigstore.json" "${file}"
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-release
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub release
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: signed-release
+          path: dist
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --verify-tag --title "HelloOrbit $TAG" --generate-notes

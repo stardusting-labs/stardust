@@ -1,0 +1,25 @@
+class Helloorbit < Formula
+  desc "Free HelloOrbit MCP server and command-line client"
+  homepage "https://helloorbit.app"
+  version "@VERSION@"
+  license any_of: ["MIT", "Apache-2.0"]
+
+  on_macos do
+    url "https://github.com/stardusting-labs/stardust/releases/download/v#{version}/helloorbit-#{version}-macos-universal.tar.gz"
+    sha256 "@MACOS_SHA256@"
+  end
+
+  on_linux do
+    depends_on arch: :x86_64
+    url "https://github.com/stardusting-labs/stardust/releases/download/v#{version}/helloorbit-#{version}-linux-x86_64.tar.gz"
+    sha256 "@LINUX_SHA256@"
+  end
+
+  def install
+    bin.install "helloorbit", "helloorbit-mcp", "helloorbit-action"
+  end
+
+  test do
+    assert_match "usage:", shell_output("#{bin}/helloorbit --help")
+  end
+end
