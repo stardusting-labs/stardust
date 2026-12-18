@@ -1316,6 +1316,53 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_test_shows_its_status_without_moving_the_rows() {
+        let fonts = Fonts::new();
+        let model = {
+            let mut model = SettingsModel::new(false);
+            model.open_panel();
+            model
+        };
+        let with_status = |status: &str| {
+            let mut view = view();
+            view.panel = Some(PanelView {
+                entries: vec![entry("ops", IntegrationKind::SlackIncoming, true, status)],
+            });
+            view
+        };
+        let failed = with_status("Test did not go through");
+        let sent = with_status("Test sent");
+        let failed_lines = model.lines(&failed, Language::English);
+        let sent_lines = model.lines(&sent, Language::English);
+        let failed_height = logical_height_with_fonts(&failed_lines, &fonts);
+        let sent_height = logical_height_with_fonts(&sent_lines, &fonts);
+        assert_eq!(failed_height, sent_height);
+        let paint = |view: &SettingsView, lines: &[super::Line]| {
+            let mut pixels = vec![0; (413 * failed_height as u32) as usize];
+            let layout = paint_settings(
+                &mut pixels,
+                413,
+                failed_height as u32,
+                1.0,
+                LIGHT,
+                &fonts,
+                lines,
+                view,
+                Language::English,
+                &SettingsErrors::default(),
+            );
+            (pixels, layout)
+        };
+        let (failed_pixels, failed_layout) = paint(&failed, &failed_lines);
+        let (sent_pixels, sent_layout) = paint(&sent, &sent_lines);
+        assert_eq!(failed_layout.targets, sent_layout.targets);
+        assert_ne!(
+            failed_pixels, sent_pixels,
+            "the failed-test status is drawn in the same row"
+        );
+    }
+
+    #[test]
     fn focus_is_drawn_only_after_keyboard_input() {
         let view = view();
         let mut model = SettingsModel::new(false);
