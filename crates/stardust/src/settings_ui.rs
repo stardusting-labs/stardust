@@ -448,7 +448,7 @@ fn layout_settings_inner(
                             .unwrap_or(y);
                         targets.push(Target {
                             line: index,
-                            rect: Rect::new(265.0, row_y + 14.0, 74.0, 32.0),
+                            rect: Rect::new(257.0, row_y + 14.0, 82.0, 32.0),
                             kind: TargetKind::Secondary,
                         });
                     }
