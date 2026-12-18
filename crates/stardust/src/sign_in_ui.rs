@@ -9,7 +9,9 @@ use crate::ui::{ButtonKind, Canvas, Fonts, Rect, TextStyle, Theme, MIN_TARGET};
 use stardust_core::signin_window::{SignInLine, SignInLineKind, SignInRow};
 
 pub const LOGICAL_WIDTH: f32 = 540.0;
-pub const LOGICAL_HEIGHT: f32 = 600.0;
+/// The tallest ordinary sign-in, including three address lines and the hint.
+/// The host can add lines, but a state change never resizes the window.
+pub const LOGICAL_HEIGHT: f32 = 540.0;
 const BASE_LINES: usize = 20;
 const PAD: f32 = 28.0;
 const TITLE_Y: f32 = 26.0;
@@ -71,9 +73,9 @@ impl SignInLayout {
     }
 }
 
-/// Extra lines are only for an unusually long configured host. Keeping the
-/// height fixed for all ordinary states stops the window jumping while a
-/// sign-in moves from the code to an ending.
+/// Extra lines are only for an unusually long configured host. The base height
+/// fits the tallest ordinary state, so it stays fixed while a sign-in moves
+/// from the code to an ending.
 pub fn logical_height(max_lines: usize) -> f32 {
     LOGICAL_HEIGHT + max_lines.saturating_sub(BASE_LINES) as f32 * INFO_H
 }
@@ -245,7 +247,9 @@ pub fn paint_sign_in(
 
 #[cfg(test)]
 mod tests {
-    use super::{layout_sign_in, logical_height, paint_sign_in, TargetKind, LOGICAL_WIDTH};
+    use super::{
+        layout_sign_in, logical_height, paint_sign_in, TargetKind, LOGICAL_HEIGHT, LOGICAL_WIDTH,
+    };
     use crate::ui::{Fonts, DARK, LIGHT};
     use stardust_core::connect::IssuedCode;
     use stardust_core::i18n::Language;
@@ -369,6 +373,59 @@ mod tests {
             assert_eq!(layout.target_for_line(index).unwrap().kind, kind);
         }
         assert_eq!(layout.primary_count(), 1);
+    }
+
+    #[test]
+    fn sign_in_height_is_stable_and_fits_the_tallest_ordinary_content() {
+        let now = Instant::now();
+        let states = every_state(now);
+        let expected = logical_height(states[0].1.max_lines());
+        assert!(expected >= 480.0, "a sensible minimum for a dialog");
+        assert_eq!(expected, LOGICAL_HEIGHT);
+        for (name, model) in &states {
+            assert_eq!(logical_height(model.max_lines()), expected, "{name}");
+        }
+
+        let mut long_address = SignInModel::requesting("helloorbit.app", now);
+        long_address.on_code(
+            IssuedCode {
+                address: Some("a".repeat(120)),
+                ..issued()
+            },
+            Duration::from_secs(582),
+            now,
+        );
+        let mut signed_in = waiting(now);
+        signed_in.on_signed_in(now);
+        for (name, model) in [
+            ("waiting", waiting(now)),
+            ("three address lines", long_address),
+            ("signed-in", signed_in),
+        ] {
+            let lines = model.lines(now, Language::English);
+            let layout = layout_sign_in(&lines, logical_height(model.max_lines()));
+            let last_row = layout.targets.last().unwrap().rect;
+            let hint = lines
+                .iter()
+                .position(|line| line.kind == SignInLineKind::Hint)
+                .and_then(|index| layout.rect_for_line(index))
+                .unwrap();
+            assert!(hint.y >= last_row.bottom(), "{name}: {hint:?} {last_row:?}");
+            assert!(hint.bottom() <= expected, "{name}");
+        }
+
+        let lines = waiting(now).lines(now, Language::English);
+        let layout = layout_sign_in(&lines, expected);
+        let last_row = layout.targets.last().unwrap().rect;
+        let hint = lines
+            .iter()
+            .position(|line| line.kind == SignInLineKind::Hint)
+            .and_then(|index| layout.rect_for_line(index))
+            .unwrap();
+        assert!(
+            hint.y - last_row.bottom() <= 80.0,
+            "the lower edge stays near the content"
+        );
     }
 
     #[test]
