@@ -117,7 +117,7 @@ impl SignInEnd {
         tr(
             language,
             match self {
-                Self::Denied => Msg::SignInDenied,
+                Self::Denied => Msg::SignInDeniedHeading,
                 Self::Expired => Msg::SignInExpired,
                 Self::Offline => Msg::SignInOffline,
                 Self::Unavailable => Msg::SignInUnavailable,
@@ -131,7 +131,7 @@ impl SignInEnd {
         tr(
             language,
             match self {
-                Self::Denied => Msg::SignInCancelledHeading,
+                Self::Denied => Msg::SignInDeniedHeading,
                 Self::Expired => Msg::SignInExpired,
                 Self::Offline => Msg::SignInOffline,
                 Self::Unavailable => Msg::SignInUnavailableHeading,
@@ -145,7 +145,7 @@ impl SignInEnd {
         tr(
             language,
             match self {
-                Self::Denied => Msg::SignInDenied,
+                Self::Denied => Msg::SignInDeniedDetail,
                 Self::Expired => Msg::SignInExpired,
                 Self::Offline => Msg::SignInOfflineDetail,
                 Self::Unavailable => Msg::SignInUnavailableDetail,
@@ -978,7 +978,7 @@ mod tests {
         model.on_end(SignInEnd::Denied, t0);
         assert_eq!(
             model.title(ENGLISH),
-            "Stardust sign-in - HelloOrbit denied this sign-in"
+            "Stardust sign-in - Sign-in was not approved"
         );
     }
 
@@ -988,8 +988,8 @@ mod tests {
         let cases = [
             (
                 SignInEnd::Denied,
-                "Sign-in was cancelled",
-                "HelloOrbit denied this sign-in",
+                "Sign-in was not approved",
+                "It was declined in the browser. Try again if that was a mistake.",
                 SignInRow::TryAgain,
             ),
             (
