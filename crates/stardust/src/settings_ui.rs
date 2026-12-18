@@ -202,6 +202,58 @@ fn panel_entry_count(lines: &[Line]) -> usize {
         .count()
 }
 
+/// The failed-test row carries two status lines where the other states carry
+/// one. It uses the same 13 px type and line height as "Test sent", with a
+/// clear 12 px before the divider.
+const TEST_STATUS_SIZE: f32 = 13.0;
+const FAILED_TEST_TOP: f32 = 32.0;
+const FAILED_TEST_BOTTOM_PAD: f32 = 12.0;
+const FALLBACK_STATUS_LINE_H: f32 = 16.0;
+
+fn status_line_height(fonts: Option<&Fonts>) -> f32 {
+    let Some(fonts) = fonts else {
+        return FALLBACK_STATUS_LINE_H;
+    };
+    let mut pixel = [0u32; 1];
+    let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, crate::ui::LIGHT);
+    canvas.line_height(
+        fonts,
+        TextStyle::new(TEST_STATUS_SIZE, crate::ui::LIGHT.text),
+    )
+}
+
+fn failed_test_row_height(fonts: Option<&Fonts>) -> f32 {
+    FAILED_TEST_TOP + status_line_height(fonts) * 2.0 + FAILED_TEST_BOTTOM_PAD
+}
+
+/// The model's information line after a toggle carries its delivery status.
+fn failed_test_at(lines: &[Line], index: usize) -> bool {
+    if !matches!(
+        lines.get(index),
+        Some(Line {
+            kind: LineKind::Panel(PanelRow::Toggle(_)),
+            ..
+        })
+    ) {
+        return false;
+    }
+    lines.get(index + 1).is_some_and(|line| {
+        line.kind == LineKind::Info
+            && line
+                .text
+                .trim_start()
+                .starts_with(tr(Language::English, Msg::TestFailed))
+    })
+}
+
+fn panel_toggle_row_height(lines: &[Line], index: usize, fonts: Option<&Fonts>) -> f32 {
+    if failed_test_at(lines, index) {
+        failed_test_row_height(fonts)
+    } else {
+        PANEL_ROW_H
+    }
+}
+
 fn panel_has_next(lines: &[Line]) -> bool {
     lines
         .iter()
@@ -210,7 +262,16 @@ fn panel_has_next(lines: &[Line]) -> bool {
 
 fn panel_height(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
     let entry_count = panel_entry_count(lines);
-    let entries = entry_count.max(1) as f32;
+    let entries = if entry_count == 0 {
+        PANEL_ROW_H
+    } else {
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| matches!(line.kind, LineKind::Panel(PanelRow::Toggle(_))))
+            .map(|(index, _)| panel_toggle_row_height(lines, index, fonts))
+            .sum()
+    };
     let empty_extra = if entry_count == 0 {
         PANEL_EMPTY_EXTRA_H
     } else {
@@ -224,7 +285,7 @@ fn panel_height(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
     let note_lines = note_line_count(fonts).max(NOTE_LINES);
     TITLE_HEIGHT
         + 12.0
-        + entries * PANEL_ROW_H
+        + entries
         + empty_extra
         + next
         + NOTE_TOP
@@ -406,7 +467,7 @@ fn layout_settings_inner(
     width: f32,
     height: f32,
     _language: Language,
-    _fonts: Option<&Fonts>,
+    fonts: Option<&Fonts>,
 ) -> SettingsLayout {
     let width = if width.is_finite() && width > 0.0 {
         width
@@ -463,15 +524,16 @@ fn layout_settings_inner(
             back = Some(title_back_rect());
             let mut y = PANEL_ROW_Y;
             // The model puts each Test row after its status line, but the
-            // button belongs beside the toggle in the entry's 60 px row.
+            // button belongs beside the toggle in the entry's row.
             let mut entry_y = Vec::new();
             for (index, line) in lines.iter().enumerate() {
                 match line.kind {
                     LineKind::Panel(PanelRow::Toggle(entry)) => {
                         entry_y.push((entry, y));
+                        let row_h = panel_toggle_row_height(lines, index, fonts);
                         targets.push(Target {
                             line: index,
-                            rect: Rect::new(341.0, y, 48.0, PANEL_ROW_H),
+                            rect: Rect::new(341.0, y, 48.0, row_h),
                             kind: TargetKind::Switch,
                         });
                     }
@@ -502,7 +564,7 @@ fn layout_settings_inner(
                     _ => {}
                 }
                 if matches!(line.kind, LineKind::Panel(PanelRow::Toggle(_))) {
-                    y += PANEL_ROW_H;
+                    y += panel_toggle_row_height(lines, index, fonts);
                 }
             }
         }
@@ -970,34 +1032,43 @@ fn paint_panel(
                 let Some(entry) = panel.and_then(|panel| panel.entries.get(entry_index)) else {
                     continue;
                 };
-                paint_hover(
-                    canvas,
-                    Rect::new(PAD, y, CONTENT_W, PANEL_ROW_H),
-                    index,
-                    hovered,
-                );
+                let row_h = panel_toggle_row_height(lines, index, Some(fonts));
+                paint_hover(canvas, Rect::new(PAD, y, CONTENT_W, row_h), index, hovered);
                 let inset = focus_content_inset(line);
                 let label = format!("{}, #{}", entry.kind.label(), entry.id);
                 let label = canvas.fit_text(fonts, &label, label_style(theme), 220.0 - inset);
                 canvas.text(fonts, &label, PAD + inset, y + 10.0, label_style(theme));
                 let status_error = errors.integration_error(&entry.id);
                 if status_error.is_none() && entry.status == tr(language, Msg::TestFailed) {
-                    let heading_style = TextStyle::new(12.0, theme.heading).weight(600);
+                    let line_h = status_line_height(Some(fonts));
+                    let heading_style = TextStyle::new(TEST_STATUS_SIZE, theme.heading).weight(600);
                     let heading = canvas.fit_text(
                         fonts,
                         tr(language, Msg::TestFailed),
                         heading_style,
                         220.0 - inset,
                     );
-                    canvas.text(fonts, &heading, PAD + inset, y + 30.0, heading_style);
-                    let detail_style = TextStyle::new(11.0, theme.text);
+                    canvas.text(
+                        fonts,
+                        &heading,
+                        PAD + inset,
+                        y + FAILED_TEST_TOP,
+                        heading_style,
+                    );
+                    let detail_style = TextStyle::new(TEST_STATUS_SIZE, theme.text);
                     let detail = canvas.fit_text(
                         fonts,
                         tr(language, Msg::TestFailedDetail),
                         detail_style,
-                        220.0 - inset,
+                        CONTENT_W - inset,
                     );
-                    canvas.text(fonts, &detail, PAD + inset, y + 45.0, detail_style);
+                    canvas.text(
+                        fonts,
+                        &detail,
+                        PAD + inset,
+                        y + FAILED_TEST_TOP + line_h,
+                        detail_style,
+                    );
                 } else {
                     let status = status_error.map_or_else(
                         || entry.status.clone(),
@@ -1009,9 +1080,9 @@ fn paint_panel(
                 let track = Rect::new(351.0 - inset, y + 19.0, 38.0, 22.0);
                 canvas.switch(track, entry.on, false);
                 if line.show_focus {
-                    focus_rects.push(Rect::new(PAD, y, CONTENT_W, PANEL_ROW_H));
+                    focus_rects.push(Rect::new(PAD, y, CONTENT_W, row_h));
                 }
-                y += PANEL_ROW_H;
+                y += row_h;
                 canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
             }
             LineKind::Panel(PanelRow::Test(_)) => {
@@ -1531,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_test_shows_its_status_without_moving_the_rows() {
+    fn a_failed_test_gets_the_height_its_two_status_lines_need() {
         let fonts = Fonts::new();
         let model = {
             let mut model = SettingsModel::new(false);
@@ -1551,7 +1622,10 @@ mod tests {
         let sent_lines = model.lines(&sent, Language::English);
         let failed_height = logical_height_with_fonts(&failed_lines, &fonts);
         let sent_height = logical_height_with_fonts(&sent_lines, &fonts);
-        assert_eq!(failed_height, sent_height);
+        let line_h = super::status_line_height(Some(&fonts));
+        let failed_row_h = super::failed_test_row_height(Some(&fonts));
+        assert_eq!(failed_row_h, 32.0 + line_h * 2.0 + 12.0);
+        assert!((failed_height - (sent_height + failed_row_h - super::PANEL_ROW_H)).abs() < 0.001);
         let paint = |view: &SettingsView, lines: &[super::Line]| {
             let mut pixels = vec![0; (413 * failed_height as u32) as usize];
             let layout = paint_settings(
@@ -1570,23 +1644,35 @@ mod tests {
         };
         let (failed_pixels, failed_layout) = paint(&failed, &failed_lines);
         let (sent_pixels, sent_layout) = paint(&sent, &sent_lines);
-        assert_eq!(failed_layout.targets, sent_layout.targets);
         assert_ne!(
             failed_pixels, sent_pixels,
-            "the failed-test status is drawn in the same row"
+            "the failed-test status is drawn in its own taller row"
         );
+        let toggle = |layout: &super::SettingsLayout, lines: &[super::Line]| {
+            let index = lines
+                .iter()
+                .position(|line| line.kind == LineKind::Panel(PanelRow::Toggle(0)))
+                .unwrap();
+            layout.target_for_line(index).unwrap()
+        };
+        assert_eq!(toggle(&failed_layout, &failed_lines).rect.h, failed_row_h);
+        assert_eq!(toggle(&sent_layout, &sent_lines).rect.h, super::PANEL_ROW_H);
         let mut pixel = [0u32; 1];
         let canvas = super::Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
-        for (text, size) in [
-            (tr(Language::English, Msg::TestFailed), 12.0),
-            (tr(Language::English, Msg::TestFailedDetail), 11.0),
-        ] {
-            let style = TextStyle::new(size, LIGHT.text);
-            assert!(
-                canvas.text_width(&fonts, text, style) <= 220.0,
-                "the full next step fits without an ellipsis: {text}"
-            );
-        }
+        let heading = TextStyle::new(super::TEST_STATUS_SIZE, LIGHT.heading).weight(600);
+        let detail = TextStyle::new(super::TEST_STATUS_SIZE, LIGHT.text);
+        assert!(
+            canvas.text_width(&fonts, tr(Language::English, Msg::TestFailed), heading) <= 220.0
+        );
+        assert!(
+            canvas.text_width(&fonts, tr(Language::English, Msg::TestFailedDetail), detail)
+                <= super::CONTENT_W,
+            "the full next step fits without an ellipsis"
+        );
+        assert!(
+            (failed_row_h - super::FAILED_TEST_TOP - line_h * 2.0 - 12.0).abs() < 0.001,
+            "the last line keeps 12 px before the divider"
+        );
     }
 
     #[test]
