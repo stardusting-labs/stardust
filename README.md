@@ -24,15 +24,15 @@ Then ask your agent: **Check a public domain with HelloOrbit.**
 
 The endpoint check uses the sign-in from step 2. The three deterministic tools run locally without an account or a network connection.
 
-Stardust is an early-preview desktop companion for [ORBIT](https://github.com/stardusting-labs/rust-orbit). Builds are an unsigned preview: Gatekeeper and SmartScreen may warn. It checks ORBIT on a schedule you choose and shows the result in a small speech bubble. A high-severity item also raises an OS notification from that same check.
+Stardust is an early-preview desktop companion for [HelloOrbit](https://helloorbit.app). Builds are an unsigned preview: Gatekeeper and SmartScreen may warn. It checks HelloOrbit on a schedule you choose and shows the result in a small speech bubble. A high-severity item also raises an OS notification from that same check.
 
-This is not a chat product. There is no message composer, no conversational assistant, and no language-model call. Choosing a bubble opens the matching ORBIT workspace page in your browser.
+This is not a chat product. There is no message composer, no conversational assistant, and no language-model call. Choosing a bubble opens the matching HelloOrbit workspace page in your browser.
 
 The default server is `https://helloorbit.app`.
 
 ## What a check shows
 
-Each check asks ORBIT for desktop status, then alerts, once each. The summary has a count, an optional short title, and the last checked time. The bubble stays up for about six seconds, or until you click it. Clicking opens `https://helloorbit.app` plus the item's workspace path. A path that is not on that https host is not opened. If ORBIT is turned off or cannot be reached, the pet stays calm and the next try waits longer. Stardust does not crash and does not retry in a tight loop.
+Each check asks HelloOrbit for desktop status, then alerts, once each. The summary has a count, an optional short title, and the last checked time. The bubble stays up for about six seconds, or until you click it. Clicking opens `https://helloorbit.app` plus the item's workspace path. A path that is not on that https host is not opened. If HelloOrbit is turned off or cannot be reached, the pet stays calm and the next try waits longer. Stardust does not crash and does not retry in a tight loop.
 
 The character can be shown or hidden. The exact screen position is stored either way. While the character is hidden, only the bubble appears, at that stored position. While the character is shown, the bubble sits just above it. A position that falls outside every monitor is clamped for display and left unchanged in the config file. The bubble window exists only while a result is on screen.
 
@@ -61,7 +61,7 @@ Timing is yours:
 - Weekdays limit both kinds of slot. The default is every day.
 - Quiet hours hide ordinary results. A high-severity item from a scheduled check is still shown. Quiet hours do not add or remove checks.
 
-The next check is the earlier of the next interval step and the next clock time. The tray menu shows that time. A clock time does not move the interval anchor. A missed slot is not replayed. If ORBIT is off or cannot be reached, the next try waits at least 30 seconds, then doubles up to 32 minutes, and never comes sooner than the next slot.
+The next check is the earlier of the next interval step and the next clock time. The tray menu shows that time. A clock time does not move the interval anchor. A missed slot is not replayed. If HelloOrbit is off or cannot be reached, the next try waits at least 30 seconds, then doubles up to 32 minutes, and never comes sooner than the next slot.
 
 An interval counts absolute elapsed time, including across a daylight-saving change. A clock time that does not exist on a spring-forward day is skipped. A clock time that occurs twice on a fall-back day is used once, at the earlier offset.
 
@@ -103,7 +103,7 @@ available with paid HelloOrbit plans.
 
 The first start opens a small settings window. It is also under Settings in the tray menu. It has:
 
-- Sign in to ORBIT, or Sign out. Sign-in shows the short user code in the window and opens the ORBIT account page in your browser.
+- Sign in to HelloOrbit, or Sign out. Sign-in shows the short user code in the window and opens the HelloOrbit account page in your browser.
 - Check every 1, 30, or 60 minutes. Other schedules are set with `stardust schedule set`.
 - Start at login, off until you turn it on.
 - Show character, pet, and size.
@@ -119,7 +119,7 @@ stardust sign-in
 stardust sign-out
 ```
 
-Sign in from the settings window, from Sign in in the tray menu, or with `stardust sign-in` in a terminal. Stardust asks ORBIT for a device code, shows a short user code, and opens the ORBIT account page when that page is https on the configured host. Approve the code in the browser. Stardust polls until the code is approved or it expires, then stores the access token in the OS keychain. The token is not printed, and it is not written into the config file. `sign-out` deletes that keychain item.
+Sign in from the settings window, from Sign in in the tray menu, or with `stardust sign-in` in a terminal. Stardust asks HelloOrbit for a device code, shows a short user code, and opens the HelloOrbit account page when that page is https on the configured host. Approve the code in the browser. Stardust polls until the code is approved or it expires, then stores the access token in the OS keychain. The token is not printed, and it is not written into the config file. `sign-out` deletes that keychain item.
 
 The server is `https://helloorbit.app` unless `server_base_url` is set in the config file or `STARDUST_SERVER_URL` is set in the environment. The environment value wins. A 401 clears the saved token and asks you to sign in again. A 404, or a server that cannot be reached, shows a calm note and retries with backoff.
 
@@ -133,9 +133,9 @@ stardust feature launch-sign-in-window on
 
 With it on, starting Stardust with no usable sign-in opens a sign-in window. The window opens by itself only at launch, including a start at login. Sign in in the tray and the Account row in the settings window also open it. A sign-in that lapses while the app runs is shown in the tray and the bubble, and no window appears. `--headless` and a machine with no display never open it. With no display, Sign in in the tray prints the code and the address to the terminal.
 
-The window shows a large user code, the address of the ORBIT account page, how long the code has left, and rows to open the page, copy the code, or cancel. The window does not open your browser by itself. `stardust sign-in` in a terminal still does. Only enter the code if you started the sign-in, because approving a code signs in whichever computer asked for it. Denied, expired, offline, a server with sign-in off, and a keychain failure each have their own message and a way to try again.
+The window shows a large user code, the address of the HelloOrbit account page, how long the code has left, and rows to open the page, copy the code, or cancel. The window does not open your browser by itself. `stardust sign-in` in a terminal still does. Only enter the code if you started the sign-in, because approving a code signs in whichever computer asked for it. Denied, expired, offline, a server with sign-in off, and a keychain failure each have their own message and a way to try again.
 
-Cancel, Esc, and closing the window all stop polling on this computer, and the app stays in the tray. The code stays valid on ORBIT until it expires, because no route cancels a code. A poll already on its way when you cancel can still finish the sign-in, and the tray shows it. An approval that no poll has collected yet is not picked up, so sign in again.
+Cancel, Esc, and closing the window all stop polling on this computer, and the app stays in the tray. The code stays valid on HelloOrbit until it expires, because no route cancels a code. A poll already on its way when you cancel can still finish the sign-in, and the tray shows it. An approval that no poll has collected yet is not picked up, so sign in again.
 
 The window works from the keyboard: arrows or Tab move, and Enter or Space chooses. While it is still asking for a code, Enter does nothing and Esc cancels. Keys and clicks wait half a second after the window opens or changes, so a stray Enter does not act on a row you have not seen. The focused row is marked with `>` and a dark band. A screen reader can read the window title, which names the state and the code, but not the rows.
 
@@ -198,19 +198,19 @@ Config is JSON. On Linux it is `$XDG_CONFIG_HOME/stardust/config.json` or `~/.co
 
 A `language` key left by an earlier build is ignored and removed on the next save. `onboarded` is set after the first settings window is closed.
 
-An ORBIT access token is kept in the system keychain until the server expiry, and never longer than 5 minutes. Stardust will not store one that is already expired. The token is not written into the config file. Sign in again after the access token expires.
+A HelloOrbit access token is kept in the system keychain until the server expiry, and never longer than 5 minutes. Stardust will not store one that is already expired. The token is not written into the config file. Sign in again after the access token expires.
 
 ## Integrations
 
-Every integration is off until you enable it. The catalog has Slack, Teams, Discord, PagerDuty, a signed JSON webhook, an ORBIT MCP client, and Slack MCP.
+Every integration is off until you enable it. The catalog has Slack, Teams, Discord, PagerDuty, a signed JSON webhook, a HelloOrbit MCP client, and Slack MCP.
 
 Stardust sends from the check that fills the speech bubble. There is no second poll. With routing and the panel off, Slack, Teams, and the JSON webhook receive a summary post. Routing sends one message per new alert to Slack, Teams, Discord, and PagerDuty, and leaves the JSON webhook on summary posts. The panel routes all five kinds per alert and stops summary posts.
 
 By default, a high-severity item goes out from the check that sees it, including during quiet hours. `integration route ID --quiet-bypass off` turns that off for one destination. Other results wait for a scheduled check outside quiet hours. A schedule with clock times and no interval reports 1440 minutes in the webhook field, because that field requires a minute count.
 
-The JSON body matches [ORBIT's outbound webhook event draft](https://github.com/stardusting-labs/rust-orbit/blob/main/docs/integrations/mcp-and-webhooks.md). That draft does not include an MCP server.
+The JSON body matches the HelloOrbit outbound webhook event draft. That draft does not include an MCP server.
 
-The ORBIT MCP entry stays off until you save an https endpoint and a keychain bearer. `integration connect` sends `initialize` and `tools/list`. Stardust does not invent tools and does not call one on a timer.
+The HelloOrbit MCP entry stays off until you save an https endpoint and a keychain bearer. `integration connect` sends `initialize` and `tools/list`. Stardust does not invent tools and does not call one on a timer.
 
 Slack MCP is optional. `integration oauth` opens Slack's authorization page with the `chat:write` scope and stores the access token and any refresh token in the keychain. `integration connect` sends `initialize` and `tools/list` to `https://mcp.slack.com/mcp`. Stardust does not call a send tool on its own. The Slack app client id is not bundled.
 
@@ -244,8 +244,8 @@ An integration sends nothing until you accept what it sends, to that host. The p
 
 | Destination | What leaves this computer for each alert |
 |---|---|
-| Slack, Teams, Discord | Alert title, severity, time, and ORBIT link |
-| PagerDuty | The same, plus the alert ID and ORBIT host. Your routing key goes with each post so PagerDuty accepts it |
+| Slack, Teams, Discord | Alert title, severity, time, and HelloOrbit link |
+| PagerDuty | The same, plus the alert ID and HelloOrbit host. Your routing key goes with each post so PagerDuty accepts it |
 | JSON webhook | The same, plus the check time, alert ID, event ID, placeholder tenant and workspace IDs, and check interval. Each post is signed with your signing secret, which is not sent |
 
 With routing or the panel on, the router applies each integration's minimum severity, hourly limit, and quiet hours. Stardust does not start a new delivery for an alert at one severity after that delivery ends. A retry is the same delivery. A higher severity is a new event. The event ID stays the same for an alert at one severity, so a JSON receiver can drop a repeat. A `Send test` post has the event type `stardust.test`. A PagerDuty test is a change event and does not open an incident.
@@ -269,7 +269,7 @@ Stardust does not send telemetry.
 Stored on this computer:
 
 - The config file holds the schedule, character position, skin, size, onboarding state, last checked time, and an optional server address. It also holds integration ids, public hosts and endpoints, public client ids, consent, and routing settings. An older alerts cursor, if one is still in the file, is cleared and is not sent. The file does not hold the access token.
-- The OS keychain holds the ORBIT access token and the integration secrets that you save: destination URLs, signing secrets, PagerDuty routing keys, and MCP or Slack OAuth tokens.
+- The OS keychain holds the HelloOrbit access token and the integration secrets that you save: destination URLs, signing secrets, PagerDuty routing keys, and MCP or Slack OAuth tokens.
 - `delivery-log.json` sits beside the config file. The log keeps alert receipts and up to 512 test and state records. It does not remove alert receipts automatically. It removes the oldest test and state records when the log holds 512 of them. Each record contains destination and delivery IDs, delivery kind, number of attempts, result and reason, timestamps, HTTP status, and severity. The log does not contain alert titles, destination URLs, payloads, signing secrets, routing keys, or access or refresh tokens.
 
 Network calls:
@@ -277,15 +277,15 @@ Network calls:
 - `POST /api/pqc/v1/account/device/code` and `POST /api/pqc/v1/account/device/token` during sign-in.
 - `GET /api/pqc/v1/desktop/status` and `GET /api/pqc/v1/desktop/alerts` on each check, with the keychain token as a bearer header. A 404 with an empty body means those routes are turned off. The alerts response is the current list, with no cursor.
 - Optional summary or per-alert posts to Slack, Teams, Discord, PagerDuty, or a JSON webhook that you enable.
-- Optional calls to a saved ORBIT MCP endpoint or Slack MCP at `https://mcp.slack.com/mcp` when you run `integration connect`. Each uses the keychain token and sends `initialize` and `tools/list`. No MCP tool runs on a timer.
+- Optional calls to a saved HelloOrbit MCP endpoint or Slack MCP at `https://mcp.slack.com/mcp` when you run `integration connect`. Each uses the keychain token and sends `initialize` and `tools/list`. No MCP tool runs on a timer.
 - Optional Slack OAuth calls when you run `integration oauth`. Stardust opens Slack's authorization page with the `chat:write` scope, listens on a loopback address for the redirect, and sends the authorization code to `https://slack.com/api/oauth.v2.user.access`.
-- Opening your browser to an https page on the configured host when you click a bubble or start sign-in. With `launch-sign-in-window` on, the running app opens it for sign-in only when you choose Open ORBIT in browser. `stardust sign-in` in a terminal still opens it. Slack OAuth also opens its authorization page.
+- Opening your browser to an https page on the configured host when you click a bubble or start sign-in. With `launch-sign-in-window` on, the running app opens it for sign-in only when you choose Open HelloOrbit in browser. `stardust sign-in` in a terminal still opens it. Slack OAuth also opens its authorization page.
 
 With `launch-sign-in-window` on, Copy code places the user code on the OS clipboard when you choose it. The code is not a secret, and nothing else is copied.
 
 ## Dependencies
 
-No font file is bundled. The on-screen letters are an original bitmap, so no OFL font is included. No government dataset is bundled. Check results still come from ORBIT. Pet and tray pictures are bundled. Credits and the MIT license texts are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+No font file is bundled. The on-screen letters are an original bitmap, so no OFL font is included. No government dataset is bundled. Check results still come from HelloOrbit. Pet and tray pictures are bundled. Credits and the MIT license texts are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Direct crates:
 
@@ -299,7 +299,7 @@ Direct crates:
 
 `arboard` provides Copy code in the sign-in window, with its default features off, so it copies text only. It is opened on the first Copy, and not at all otherwise. It adds `lock_api` 0.4.14, `parking_lot` 0.12.5, `parking_lot_core` 0.9.12, and `scopeguard` 1.2.0 (all MIT OR Apache-2.0), and on Windows `clipboard-win` 5.4.3 and `error-code` 3.4.0 (both BSL-1.0).
 
-`uuid` was already in the tree. `sha2` 0.11.1 was already in the tree; 0.10.9 is the version this crate calls. `png` 0.18.1 was already in the tree through the tray icon. This crate calls it, with default features off, to decode the pet sprites. No new transitive crates were added. No new crate was added for the ORBIT client. It uses `ureq` 2.12.1, which was already the HTTPS client. The HTTPS client adds these crates:
+`uuid` was already in the tree. `sha2` 0.11.1 was already in the tree; 0.10.9 is the version this crate calls. `png` 0.18.1 was already in the tree through the tray icon. This crate calls it, with default features off, to decode the pet sprites. No new transitive crates were added. No new crate was added for the HelloOrbit client. It uses `ureq` 2.12.1, which was already the HTTPS client. The HTTPS client adds these crates:
 
 | Crate | Version | License |
 | --- | --- | --- |

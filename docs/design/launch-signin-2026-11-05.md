@@ -15,7 +15,7 @@ Paths are relative to the repository root. Line numbers refer to commit `6bcf9a7
 3. The window code reads the keychain once (`crates/stardust/src/window.rs:129`).
 4. `resumed` installs the tray and opens the settings window only when `onboarded` is false (`window.rs:835`).
 
-So a returning user with no session sees no window. The first prompt is a bubble that says "Sign in to see ORBIT items" and "Choose Sign in from the tray menu" (`crates/stardust-core/src/policy.rs:50`). The first check waits for the next schedule slot, and the default interval is 60 minutes (`crates/stardust-core/src/config.rs:191`), so that bubble can be up to an hour away.
+So a returning user with no session sees no window. The first prompt is a bubble that says "Sign in to see HelloOrbit items" and "Choose Sign in from the tray menu" (`crates/stardust-core/src/policy.rs:50`). The first check waits for the next schedule slot, and the default interval is 60 minutes (`crates/stardust-core/src/config.rs:191`), so that bubble can be up to an hour away.
 
 ### Two sign-in engines
 
@@ -34,7 +34,7 @@ The check-timer engine is the better base. It does no sleeping, keeps network wo
 ### Signed-in state and sign-out
 
 - The token record lives in the OS keychain (`crates/stardust/src/keychain.rs:56`). An access token lasts at most 5 minutes (`crates/stardust-core/src/token.rs:19`). There is no refresh token.
-- `current_access` clears the record when it has expired or ORBIT rejects it (`crates/stardust-core/src/session.rs:96`).
+- `current_access` clears the record when it has expired or HelloOrbit rejects it (`crates/stardust-core/src/session.rs:96`).
 - Sign-out is in the settings window (`window.rs:419`) and the CLI (`signin.rs:64`). It deletes the keychain copy. Desktop API v1 has no server revoke route.
 
 ## 2. Gaps
@@ -43,7 +43,7 @@ The check-timer engine is the better base. It does no sleeping, keeps network wo
 | --- | --- | --- |
 | 1 | No sign-in window at launch for a returning user | `window.rs:841` |
 | 2 | The user code is one small settings line, not a large readout | `crates/stardust-core/src/settings.rs:186` |
-| 3 | No control to open the ORBIT page. The browser opens once, by itself. If it opens the wrong browser, nothing brings the page back | `signin.rs:48`, `app.rs:652` |
+| 3 | No control to open the HelloOrbit page. The browser opens once, by itself. If it opens the wrong browser, nothing brings the page back | `signin.rs:48`, `app.rs:652` |
 | 4 | No way to copy the code | No clipboard crate in `Cargo.lock` |
 | 5 | No countdown. The lifetime is known only inside `DeviceFlow` | `connect.rs:163` |
 | 6 | No cancel. Closing the settings window leaves the sign-in polling | `window.rs:326` |
@@ -110,9 +110,9 @@ A window does not appear by itself while the app is running, so it never interru
 
 ```text
 +------------------------------------------------------+
-|  Sign in to ORBIT                                    |
+|  Sign in to HelloOrbit                               |
 |                                                      |
-|  Enter this code on the ORBIT account page:          |
+|  Enter this code on the HelloOrbit account page:     |
 |                                                      |
 |        A B C D - E F G H        (drawn large)        |
 |                                                      |
@@ -122,7 +122,7 @@ A window does not appear by itself while the app is running, so it never interru
 |  Code expires in 9:42                                |
 |  Waiting for approval...                             |
 |                                                      |
-|  [> Open ORBIT in browser ]                          |
+|  [> Open HelloOrbit in browser ]                     |
 |  [  Copy code             ]                          |
 |  [  Cancel                ]                          |
 |                                                      |
@@ -130,7 +130,7 @@ A window does not appear by itself while the app is running, so it never interru
 +------------------------------------------------------+
 ```
 
-The browser does not open by itself. GitHub and Microsoft work the same way, and a window appearing at login should not also launch a browser. "Open ORBIT in browser" is the first focused row, so Enter is enough.
+The browser does not open by itself. GitHub and Microsoft work the same way, and a window appearing at login should not also launch a browser. "Open HelloOrbit in browser" is the first focused row, so Enter is enough.
 
 The address line is the plain `verification_uri` without its scheme, so it can be typed on another device. It is never `verification_uri_complete`, which also carries the code. Today `DeviceFlow` keeps only one of the two (`connect.rs:165`), so it needs a second accessor, held to the same https and same-host check. That check does not limit the path (`api.rs:379`), so the address must also be printable ASCII. It is left out when either check fails.
 
@@ -140,21 +140,21 @@ Letters are drawn at a fixed width and cut off at the column limit (`font.rs:99`
 
 | State | Shown | Rows |
 | --- | --- | --- |
-| Requesting | "Asking ORBIT for a code..." | Cancel |
+| Requesting | "Asking HelloOrbit for a code..." | Cancel |
 | Waiting | Code, host, countdown | Open, Copy, Cancel |
-| Reconnecting | Code, countdown, "Cannot reach ORBIT. Still trying" | Open, Copy, Cancel |
+| Reconnecting | Code, countdown, "Cannot reach HelloOrbit. Still trying" | Open, Copy, Cancel |
 | Signed in | "Signed in to helloorbit.app". Closes after 2 seconds | Close |
-| Denied | "ORBIT denied this sign-in" | Try again, Not now |
+| Denied | "HelloOrbit denied this sign-in" | Try again, Not now |
 | Expired | "This code expired" | Get a new code, Not now |
-| Offline | "Cannot reach ORBIT" | Try again, Not now |
+| Offline | "Cannot reach HelloOrbit" | Try again, Not now |
 | Unavailable | "Sign-in is not available on this server" | Try again, Not now |
-| Keychain failed | "ORBIT approved, but the system keychain did not save the sign-in" | Try again, Not now |
+| Keychain failed | "HelloOrbit approved, but the system keychain did not save the sign-in" | Try again, Not now |
 | Keychain not available | "Stardust could not read the system keychain. Unlock it and try again" | Try again, Not now |
 
 - Closing the window, Esc, and Cancel all stop polling. The app keeps running in the tray.
 - "Try again" and "Get a new code" always ask for a new code.
 - If the browser does not open, the window says "Could not open a browser. Type the address above" and stays on the same code.
-- On a plain-http local server there is no allowed page to open (`crates/stardust-core/src/api.rs:379`). The Open row is left out, and the window says to open the ORBIT account page.
+- On a plain-http local server there is no allowed page to open (`crates/stardust-core/src/api.rs:379`). The Open row is left out, and the window says to open the HelloOrbit account page.
 - The window moves itself to Expired when the countdown reaches zero. It does not wait for the check timer, which can be busy for a long time (see section 5).
 
 ### Accessibility
@@ -165,7 +165,7 @@ The window follows the settings model: every row works from the keyboard, focus 
 
 With the flag on:
 
-- The tray shows the existing connection line (`ORBIT: Connected`, `Connecting...`, `Signed out`, `Offline`).
+- The tray shows the existing connection line (`HelloOrbit: Connected`, `Connecting...`, `Signed out`, `Offline`).
 - The tray shows "Sign in..." when signed out and "Sign out" when signed in.
 - The settings Account row opens the sign-in window instead of starting a sign-in inside settings.
 - Sign-out from either place, and from the CLI, removes the local keychain copy. There is no server revoke route.
@@ -242,7 +242,7 @@ Polling after success needs no new code. `SignInUpdate::Done` already asks for a
 - The only page the window opens is `verification_url`, which must be https on the configured host (`api.rs:379`), and only on a click. `stardust sign-in` in a terminal still opens it by itself.
 - The window shows the host and a one-line warning, for the phishing case in section 3.
 - Copy places only the user code on the clipboard.
-- A cancelled sign-in stops polling on this computer. The code stays valid on ORBIT until it expires, because no route cancels it. A poll already on its way when the cancel is handled can still finish the sign-in, and the tray shows it. An approval no poll has collected yet is not picked up.
+- A cancelled sign-in stops polling on this computer. The code stays valid on HelloOrbit until it expires, because no route cancels it. A poll already on its way when the cancel is handled can still finish the sign-in, and the tray shows it. An approval no poll has collected yet is not picked up.
 
 ### Clipboard
 
@@ -256,20 +256,20 @@ Owners: **this lane** is `feat/launch-signin-window-1105`. **sdSignals** is `fea
 
 | Connection | How it connects today | Secret | Test or disconnect | Window UI | Flag | Owner of the gap |
 | --- | --- | --- | --- | --- | --- | --- |
-| ORBIT account | `stardust sign-in`, tray, settings | Keychain | Check now; `sign-out`, settings | Settings row | Optional `auto-sign-in` | This lane |
+| HelloOrbit account | `stardust sign-in`, tray, settings | Keychain | Check now; `sign-out`, settings | Settings row | Optional `auto-sign-in` | This lane |
 | Slack webhook | `integration url` | Keychain | `integration test` | None | Optional `routing` | sdSignals |
 | Teams webhook | `integration url` | Keychain | `integration test` | None | Optional `routing` | sdSignals |
 | JSON webhook | `integration url`, with a signing secret | Keychain | `integration test` is refused for this kind (`crates/stardust/src/routing.rs:266`) | None | None | sdSignals |
 | Discord | `integration url` | Keychain | `integration test` | None | `routing` required | sdSignals |
 | PagerDuty | `integration key`, optional `url` | Keychain | `integration test` | None | `routing` required | sdSignals |
-| ORBIT MCP | `integration url`, `integration token` | Keychain; the endpoint is in config | `integration connect` | None | None | sdSignals |
+| HelloOrbit MCP | `integration url`, `integration token` | Keychain; the endpoint is in config | `integration connect` | None | None | sdSignals |
 | Slack MCP | `integration oauth`, or `token` | Keychain | `integration connect` | None | None | sdSignals |
 | OS keychain | Automatic | Is the store | None | None | None | This lane, for failure states during sign-in |
 | OS notifications | Automatic | None | None | None | `routing` narrows them | Neither |
 | Do-not-disturb | Read-only probe | None | None | None | `routing` only | Neither |
 | Start at login | `autostart`, settings | None | `autostart status`, `off` | Settings row | None | Neither |
 
-**AWS and other cloud accounts.** Stardust has no such connection. A search of the repository for AWS, Amazon, S3, IAM, STS, Bedrock, Cognito, GCP, Google, Cloudflare, Lambda, SSO, SAML, and Azure found no connection code, and `Cargo.lock` has no such SDK. The only code hits are a blocked metadata host (`crates/stardust-core/src/outbound.rs:547`) and the Teams webhook host suffix (`crates/stardust-core/src/sink.rs:29`). The owner's "AWS connection" example therefore belongs to ORBIT, where the checks run. Stardust reads results from ORBIT and holds no cloud credentials, and this design keeps it that way. If Stardust should point people to ORBIT's AWS setup, that is a link to an ORBIT page, and a separate decision.
+**AWS and other cloud accounts.** Stardust has no such connection. A search of the repository for AWS, Amazon, S3, IAM, STS, Bedrock, Cognito, GCP, Google, Cloudflare, Lambda, SSO, SAML, and Azure found no connection code, and `Cargo.lock` has no such SDK. The only code hits are a blocked metadata host (`crates/stardust-core/src/outbound.rs:547`) and the Teams webhook host suffix (`crates/stardust-core/src/sink.rs:29`). The owner's "AWS connection" example therefore belongs to HelloOrbit, where the checks run. Stardust reads results from HelloOrbit and holds no cloud credentials, and this design keeps it that way. If Stardust should point people to HelloOrbit's AWS setup, that is a link to a HelloOrbit page, and a separate decision.
 
 ### Gaps for each owner
 

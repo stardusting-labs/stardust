@@ -34,8 +34,8 @@ keychain failure must not make one surface disagree with another.
 All entry points use `Session::apply(event, now) -> Transition`. A transition
 contains the next `Session` and zero or more effects:
 
-- `RequestCode`: ask ORBIT for a device code
-- `StopPolling`: drop the local attempt; ORBIT has no cancel route, so the code
+- `RequestCode`: ask HelloOrbit for a device code
+- `StopPolling`: drop the local attempt; HelloOrbit has no cancel route, so the code
   remains valid until it expires
 - `ClearSavedToken`: remove the local bearer
 - `CloseSignInWindow`: close the launch window
@@ -83,7 +83,7 @@ A late approval is covered by the last row: after `SignedOut`, `Expired`,
 - A signed-in session stays signed in until that expiry.
 - A 401 always clears the local bearer. No refresh attempt exists.
 - Sign-out and cancel stop local polling. They do not claim to revoke a code
-  on ORBIT.
+  on HelloOrbit.
 - Demo mode never reads, writes, or clears the real keychain.
 - A failed keychain delete leaves the UI signed in.
 

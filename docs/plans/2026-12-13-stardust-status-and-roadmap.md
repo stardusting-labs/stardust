@@ -4,7 +4,7 @@ Date: 2026-12-13
 
 Client baseline: `stardust` commit `14ef35a` (`origin/main`).
 
-Server contract baseline: `rust-orbit` commit `d87f71e07a5f1b7369c53fc873020ba7c47f2f26`, `docs/contracts/stardust-desktop-api-v1.md`.
+Server contract baseline: HelloOrbit server commit `d87f71e07a5f1b7369c53fc873020ba7c47f2f26`, `docs/contracts/stardust-desktop-api-v1.md`.
 
 This report covers the desktop product, the HelloOrbit desktop API, the open
 client drafts, and the mobile questions. It does not enable a server flag, a
@@ -60,7 +60,7 @@ workspace page in the browser. The server does not store the desktop bearer.
 ### Data and trust boundaries
 
 - The config file holds the schedule, pet state, integration ids, public host
-  data, and other local settings. It does not hold the ORBIT bearer.
+  data, and other local settings. It does not hold the HelloOrbit bearer.
 - The OS keychain holds the access token and enabled integration secrets.
 - `--demo` must use local samples and make no network call. The current
   integration path breaks this boundary, as described below.
@@ -98,7 +98,7 @@ device code and normalized user code.
 Two other server surfaces matter to this roadmap, but neither belongs to the
 Stardust desktop contract.
 
-**Workspace Pulsar Voice.** `rust-orbit` has a signed-in web route at
+**Workspace Pulsar Voice.** The HelloOrbit server has a signed-in web route at
 `POST /api/pqc/v1/workspace/pulsar/turn`. It needs the `ag-ui` build feature
 and `ORBIT_PULSAR_VOICE_GENUI_V1=1`. The browser turns speech into text and
 sends text only. The server answers with AG-UI events. The current host has no
@@ -156,7 +156,7 @@ real desktop or mobile Signals feature needs a real-data contract first.
 
 ### Local delivery pieces
 
-The catalog has Slack, Teams, Discord, PagerDuty, signed JSON webhook, ORBIT
+The catalog has Slack, Teams, Discord, PagerDuty, signed JSON webhook, HelloOrbit
 MCP, and Slack MCP. Destination secrets use the keychain. Delivery tests cover
 signing, retries, rate limits, quiet hours, do-not-disturb, and result state.
 These integrations still sit behind default-off switches and user consent.
@@ -352,7 +352,7 @@ destination once. More destinations come after control and evidence.
 - Keep high-severity OS notification and direct delivery on the same check.
   Do not add a second alert poll.
 - Align PRIVACY.md and README with Discord and PagerDuty. List Slack OAuth,
-  Slack, Teams, Discord, PagerDuty, JSON webhook, ORBIT MCP, and Slack MCP
+  Slack, Teams, Discord, PagerDuty, JSON webhook, HelloOrbit MCP, and Slack MCP
   traffic. State which destinations are controlled by the user.
 - Run loopback failure tests for each direct destination. Run a small,
   user-approved webhook test for signed JSON before enabling broader use.
