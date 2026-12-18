@@ -13,14 +13,12 @@ use crate::inbox::{Inbox, SignInUpdate, UiMsg, Wake};
 use crate::keychain::KeychainTokenStore;
 use crate::live::LivePet;
 use crate::settings_ui;
+use crate::sign_in_ui;
 use crate::sprites;
 use crate::tray::{tray_text, Tray};
 use crate::ui::{Fonts, DARK, LIGHT};
 use chrono::Utc;
-use stardust_core::a11y::{
-    text_scale, BUBBLE_BACKGROUND, BUBBLE_TEXT, SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL,
-    SETTINGS_FOCUS_TEXT, SETTINGS_MUTED_TEXT, SETTINGS_TEXT,
-};
+use stardust_core::a11y::{BUBBLE_BACKGROUND, BUBBLE_TEXT};
 use stardust_core::api::{https_origin, is_allowed_https_url, resolve_server_base, ENV_SERVER_URL};
 use stardust_core::config::{save_config, Config, ConfigError};
 use stardust_core::connect::FlowPhase;
@@ -38,8 +36,7 @@ use stardust_core::settings::{
     panel_view, Key, Row, SettingsAction, SettingsModel, SettingsView, SignInStage,
 };
 use stardust_core::signin_window::{
-    opens_at_launch, LaunchWindow, SessionRead, SignInAction, SignInLine, SignInLineKind,
-    SignInModel, Tick,
+    opens_at_launch, LaunchWindow, SessionRead, SignInAction, SignInModel, Tick,
 };
 use stardust_core::text::{session_expiry_summary, test_send_target};
 use std::cell::RefCell;
@@ -60,11 +57,6 @@ const BUBBLE_COLOR: u32 = BUBBLE_BACKGROUND;
 const TEXT_COLOR: u32 = BUBBLE_TEXT;
 /// How often the tray's "Next check" line is redrawn while nothing else happens.
 const TRAY_REFRESH: Duration = Duration::from_secs(45);
-/// Extra space between settings lines, in bitmap pixels before scaling.
-const LINE_GAP: u32 = 4;
-/// Widest settings line, in bitmap cells.
-const SETTINGS_COLUMNS: u32 = stardust_core::settings::SETTINGS_COLUMNS as u32;
-
 type SbContext = softbuffer::Context<winit::event_loop::OwnedDisplayHandle>;
 type SbSurface = softbuffer::Surface<winit::event_loop::OwnedDisplayHandle, Window>;
 
@@ -130,7 +122,9 @@ struct SignInWindow {
     model: SignInModel,
     /// Updates from any other attempt are ignored.
     attempt: u64,
-    cursor_y: f64,
+    cursor_x: f32,
+    cursor_y: f32,
+    layout: sign_in_ui::SignInLayout,
     /// Made on the first Copy. On Linux the copied text is served from here,
     /// so it stays until this window closes.
     clipboard: Option<arboard::Clipboard>,
@@ -844,8 +838,8 @@ impl PopupApp {
         } else {
             SignInModel::requesting(host, now)
         };
-        let scale = text_scale(self.session.live.scale_factor());
-        let (width, height) = settings_size(SETTINGS_COLUMNS, model.max_lines() as u32, scale);
+        let scale = self.session.live.scale_factor() as f32;
+        let (width, height) = sign_in_ui::physical_size(scale, model.max_lines());
         let monitor = self.monitors.first().copied().unwrap_or(ScreenRect {
             x: 0,
             y: 0,
@@ -900,7 +894,9 @@ impl PopupApp {
                     surface,
                     model,
                     attempt,
+                    cursor_x: -1.0,
                     cursor_y: -1.0,
+                    layout: sign_in_ui::SignInLayout::default(),
                     clipboard: None,
                     title,
                     next_tick: None,
@@ -955,12 +951,33 @@ impl PopupApp {
 
     fn paint_sign_in_window(&mut self) {
         let language = self.language();
-        let scale = text_scale(self.session.live.scale_factor());
         let Some(window) = self.sign_in_window.as_mut() else {
             return;
         };
+        if resize_surface(&mut window.surface).is_err() {
+            return;
+        }
+        let scale = window.surface.window().scale_factor() as f32;
+        let theme = match window.surface.window().theme() {
+            Some(winit::window::Theme::Dark) => DARK,
+            _ => LIGHT,
+        };
         let lines = window.model.lines(Instant::now(), language);
-        paint_sign_in(&mut window.surface, &self.painter, &lines, scale);
+        let Ok(mut buffer) = window.surface.buffer_mut() else {
+            return;
+        };
+        let width = buffer.width().get();
+        let height = buffer.height().get();
+        window.layout = sign_in_ui::paint_sign_in(
+            &mut buffer,
+            width,
+            height,
+            scale,
+            theme,
+            &self.fonts,
+            &lines,
+        );
+        let _ = buffer.present();
     }
 
     fn on_sign_in_window_key(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
@@ -978,11 +995,10 @@ impl PopupApp {
     }
 
     fn on_sign_in_window_click(&mut self, event_loop: &ActiveEventLoop) {
-        let scale = text_scale(self.session.live.scale_factor());
         let Some(window) = self.sign_in_window.as_mut() else {
             return;
         };
-        let Some(index) = line_at(window.cursor_y, scale) else {
+        let Some(index) = window.layout.hit(window.cursor_x, window.cursor_y) else {
             return;
         };
         let action = window.model.click(index, Instant::now());
@@ -1624,7 +1640,9 @@ impl ApplicationHandler<Wake> for PopupApp {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(window) = self.sign_in_window.as_mut() {
-                        window.cursor_y = position.y;
+                        let scale = window.surface.window().scale_factor();
+                        window.cursor_x = (position.x / scale) as f32;
+                        window.cursor_y = (position.y / scale) as f32;
                     }
                 }
                 WindowEvent::MouseInput {
@@ -1959,119 +1977,24 @@ fn open_details(config: &stardust_core::config::Config, url: &str) -> OpenOutcom
     }
 }
 
-/// Settings window size for `columns` cells by `rows` lines.
-fn settings_size(columns: u32, rows: u32, scale: u32) -> (u32, u32) {
-    let pad = font::PAD * scale / 2;
-    (
-        pad * 2 + columns * font::CELL_W * scale,
-        pad * 2 + rows * line_height(scale),
-    )
-}
-
-fn line_height(scale: u32) -> u32 {
-    (font::CELL_H + LINE_GAP) * scale
-}
-
-/// Which settings line is under a cursor `y`, in window pixels.
-fn line_at(y: f64, scale: u32) -> Option<usize> {
-    let pad = f64::from(font::PAD * scale / 2);
-    if !y.is_finite() || y < pad {
-        return None;
-    }
-    Some(((y - pad) / f64::from(line_height(scale))) as usize)
-}
-
 fn centered(monitor: ScreenRect, width: u32, height: u32) -> ScreenPoint {
     let x = monitor.x + (i64::from(monitor.width) - i64::from(width)).max(0) as i32 / 2;
     let y = monitor.y + (i64::from(monitor.height) - i64::from(height)).max(0) as i32 / 2;
     ScreenPoint { x, y }
 }
 
-fn paint_sign_in(surface: &mut SbSurface, painter: &Painter, lines: &[SignInLine], scale: u32) {
-    if resize_surface(surface).is_err() {
-        return;
-    }
-    let Ok(mut buffer) = surface.buffer_mut() else {
-        return;
-    };
-    let width = buffer.width().get();
-    let height = buffer.height().get();
-    draw_sign_in(&mut buffer, width, height, painter, lines, scale);
-    let _ = buffer.present();
-}
-
-/// Draw the sign-in window. Same layout as the settings window, so
-/// [`line_at`] maps a click to a line, with the code drawn at twice the scale
-/// across its own line and the empty one below it.
-fn draw_sign_in(
-    buffer: &mut [u32],
-    width: u32,
-    height: u32,
-    painter: &Painter,
-    lines: &[SignInLine],
-    scale: u32,
-) {
-    buffer.fill(SETTINGS_BACKGROUND);
-    let pad = font::PAD * scale / 2;
-    for (index, line) in lines.iter().enumerate() {
-        let top = pad + index as u32 * line_height(scale);
-        let mut color = match line.kind {
-            SignInLineKind::Blank | SignInLineKind::CodeGap => continue,
-            SignInLineKind::Code => {
-                let large = scale * 2;
-                let text_width = font::text_columns(&line.text) * font::CELL_W * large;
-                let pen = Pen {
-                    x: (width.saturating_sub(text_width) / 2) as i32,
-                    y: top as i32,
-                    color: SETTINGS_TEXT,
-                    scale: large,
-                };
-                painter.draw_extended(buffer, width, &line.text, pen, SETTINGS_COLUMNS / 2);
-                continue;
-            }
-            SignInLineKind::Hint => SETTINGS_MUTED_TEXT,
-            SignInLineKind::Title | SignInLineKind::Info | SignInLineKind::Row(_) => SETTINGS_TEXT,
-        };
-        if line.focused {
-            let fill_top = top.saturating_sub(LINE_GAP * scale / 2);
-            let fill_bottom = (fill_top + line_height(scale)).min(height);
-            for y in fill_top..fill_bottom {
-                for x in pad / 2..width.saturating_sub(pad / 2) {
-                    buffer[(y * width + x) as usize] = SETTINGS_FOCUS_FILL;
-                }
-            }
-            color = SETTINGS_FOCUS_TEXT;
-        }
-        let pen = Pen {
-            x: pad as i32,
-            y: top as i32,
-            color,
-            scale,
-        };
-        painter.draw_extended(buffer, width, &line.text, pen, SETTINGS_COLUMNS);
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        centered, draw_sign_in, line_at, save_config_change, settings_size, sign_in_stage_for,
-        PopupApp, LINE_GAP, SETTINGS_COLUMNS,
-    };
-    use crate::font::{Painter, CELL_H, PAD};
+    use super::{centered, save_config_change, sign_in_stage_for, PopupApp};
     use crate::live::LivePet;
-    use stardust_core::a11y::{
-        SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL, SETTINGS_FOCUS_TEXT, SETTINGS_TEXT,
-    };
+    use crate::ui::{Theme, DARK, LIGHT};
     use stardust_core::connect::{FlowPhase, IssuedCode};
     use stardust_core::delivery::Outcome;
     use stardust_core::i18n::Language;
     use stardust_core::position::{ScreenPoint, ScreenRect};
     use stardust_core::session_state::{Session, SessionEvent};
     use stardust_core::settings::SignInStage;
-    use stardust_core::signin_window::{
-        SignInEnd, SignInLineKind, SignInModel, SignInRow, COLUMNS,
-    };
+    use stardust_core::signin_window::{SignInEnd, SignInLineKind, SignInModel, SignInRow};
     use std::time::{Duration, Instant};
 
     fn issued() -> IssuedCode {
@@ -2084,12 +2007,73 @@ mod tests {
         }
     }
 
-    fn sign_in_pixels(model: &SignInModel, now: Instant, scale: u32) -> (Vec<u32>, u32, u32) {
-        let (width, height) = settings_size(SETTINGS_COLUMNS, model.max_lines() as u32, scale);
+    fn waiting(t0: Instant) -> SignInModel {
+        let mut model = SignInModel::requesting("helloorbit.app", t0);
+        model.on_code(issued(), Duration::from_secs(582), t0);
+        model
+    }
+
+    fn all_sign_in_states(t0: Instant) -> Vec<(&'static str, SignInModel)> {
+        let waiting = waiting(t0);
+        let mut copied = waiting.clone();
+        copied.note_copied(true);
+        let mut copy_failed = waiting.clone();
+        copy_failed.note_copied(false);
+        let mut browser_failed = waiting.clone();
+        browser_failed.note_browser_failed();
+        let mut reconnecting = waiting.clone();
+        reconnecting.on_connection("ABCD-EFGH", false);
+        let mut signed_in = waiting.clone();
+        signed_in.on_signed_in(t0);
+        let mut denied = waiting.clone();
+        denied.on_end(SignInEnd::Denied, t0);
+        let mut expired = waiting.clone();
+        expired.on_end(SignInEnd::Expired, t0);
+        let mut offline = waiting.clone();
+        offline.on_end(SignInEnd::Offline, t0);
+        let mut unavailable = waiting.clone();
+        unavailable.on_end(SignInEnd::Unavailable, t0);
+        let mut keychain_failed = waiting.clone();
+        keychain_failed.on_end(SignInEnd::KeychainFailed, t0);
+        vec![
+            ("requesting", SignInModel::requesting("helloorbit.app", t0)),
+            ("waiting", waiting),
+            ("copied", copied),
+            ("copy-failed", copy_failed),
+            ("browser-failed", browser_failed),
+            ("reconnecting", reconnecting),
+            ("signed-in", signed_in),
+            ("denied", denied),
+            ("expired", expired),
+            ("offline", offline),
+            ("unavailable", unavailable),
+            ("keychain-failed", keychain_failed),
+            (
+                "keychain-unreadable",
+                SignInModel::keychain_unreadable("helloorbit.app", t0),
+            ),
+        ]
+    }
+
+    fn sign_in_pixels(
+        model: &SignInModel,
+        now: Instant,
+        scale: f32,
+        theme: Theme,
+    ) -> (Vec<u32>, u32, u32, crate::sign_in_ui::SignInLayout) {
+        let (width, height) = crate::sign_in_ui::physical_size(scale, model.max_lines());
         let mut buffer = vec![0_u32; (width * height) as usize];
         let lines = model.lines(now, Language::English);
-        draw_sign_in(&mut buffer, width, height, &Painter::new(), &lines, scale);
-        (buffer, width, height)
+        let layout = crate::sign_in_ui::paint_sign_in(
+            &mut buffer,
+            width,
+            height,
+            scale,
+            theme,
+            &crate::ui::Fonts::new(),
+            &lines,
+        );
+        (buffer, width, height, layout)
     }
 
     #[test]
@@ -2262,46 +2246,80 @@ mod tests {
     }
 
     #[test]
-    fn the_sign_in_window_fits_the_columns_the_model_writes_for() {
-        assert_eq!(COLUMNS as u32, SETTINGS_COLUMNS);
+    fn the_sign_in_window_fits_the_logical_layout_at_each_scale() {
+        let t0 = Instant::now();
+        for (_, model) in all_sign_in_states(t0) {
+            for scale in [1.0, 1.5, 2.0] {
+                let (_, width, height, layout) = sign_in_pixels(&model, t0, scale, LIGHT);
+                assert_eq!(
+                    (width, height),
+                    crate::sign_in_ui::physical_size(scale, model.max_lines())
+                );
+                assert!(layout.targets.iter().all(|target| {
+                    target.rect.right() <= crate::sign_in_ui::LOGICAL_WIDTH
+                        && target.rect.bottom()
+                            <= crate::sign_in_ui::logical_height(model.max_lines())
+                }));
+            }
+        }
     }
 
     #[test]
     fn the_sign_in_window_draws_the_code_large_and_marks_the_focused_row() {
         let t0 = Instant::now();
-        let mut model = SignInModel::requesting("helloorbit.app", t0);
-        model.on_code(issued(), Duration::from_secs(582), t0);
-        let scale = 2;
-        let (pixels, width, height) = sign_in_pixels(&model, t0, scale);
-        assert!(pixels.contains(&SETTINGS_BACKGROUND));
-        assert!(pixels.contains(&SETTINGS_TEXT));
-        assert!(pixels.contains(&SETTINGS_FOCUS_FILL));
-        assert!(pixels.contains(&SETTINGS_FOCUS_TEXT));
+        let model = waiting(t0);
+        let scale = 2.0;
+        let (pixels, width, _, layout) = sign_in_pixels(&model, t0, scale, LIGHT);
+        assert!(pixels.contains(&LIGHT.background));
+        assert!(pixels.contains(&LIGHT.text));
+        assert!(pixels.contains(&LIGHT.primary));
+        assert!(pixels.contains(&LIGHT.focus));
 
         let lines = model.lines(t0, Language::English);
-        let step = (CELL_H + LINE_GAP) * scale;
-        let top_of = |index: usize| PAD * scale / 2 + index as u32 * step;
-        let row_has_ink =
-            |y: u32, color: u32| (0..width).any(|x| pixels[(y * width + x) as usize] == color);
-
         let code_at = lines
             .iter()
             .position(|line| line.kind == SignInLineKind::Code)
             .unwrap();
         assert_eq!(lines[code_at + 1].kind, SignInLineKind::CodeGap);
-        let tallest = (top_of(code_at)..top_of(code_at + 2))
-            .filter(|y| row_has_ink(*y, SETTINGS_TEXT))
+        let code = layout.rect_for_line(code_at).unwrap();
+        let left = (code.x * scale) as u32;
+        let right = (code.right() * scale).ceil() as u32;
+        let top = (code.y * scale) as u32;
+        let bottom = (code.bottom() * scale).ceil() as u32;
+        let row_has_ink =
+            |y: u32, color: u32| (left..right).any(|x| pixels[(y * width + x) as usize] == color);
+        let tallest = (top..bottom)
+            .filter(|y| row_has_ink(*y, LIGHT.text))
             .count() as u32;
         assert!(
-            tallest > CELL_H * scale,
-            "{tallest} px is taller than one line of text"
+            tallest > 7 * scale as u32,
+            "{tallest} px is taller than one line of bitmap text"
         );
 
         let focused_at = lines.iter().position(|line| line.focused).unwrap();
         assert_eq!(lines[focused_at].kind, SignInLineKind::Row(SignInRow::Open));
-        assert!(row_has_ink(top_of(focused_at), SETTINGS_FOCUS_FILL));
-        let last_line = top_of(lines.len() - 1) + step;
-        assert!(last_line <= height, "{last_line} fits in {height}");
+        let target = layout.target_for_line(focused_at).unwrap();
+        let ring = target.rect.outset(3.0);
+        let ring_left = (ring.x * scale).floor().max(0.0) as u32;
+        let ring_right = (ring.right() * scale).ceil() as u32;
+        let ring_top = (ring.y * scale).floor().max(0.0) as u32;
+        let ring_bottom = (ring.bottom() * scale).ceil() as u32;
+        assert!((ring_top..ring_bottom).any(|y| {
+            (ring_left..ring_right).any(|x| pixels[(y * width + x) as usize] == LIGHT.focus)
+        }));
+    }
+
+    #[test]
+    fn the_sign_in_window_draws_each_state_in_both_themes() {
+        let t0 = Instant::now();
+        for (name, model) in all_sign_in_states(t0) {
+            for theme in [LIGHT, DARK] {
+                let (pixels, _, _, layout) = sign_in_pixels(&model, t0, 1.5, theme);
+                assert!(pixels.contains(&theme.background), "{name}");
+                assert!(pixels.contains(&theme.text), "{name}");
+                assert_eq!(layout.primary_count(), 1, "{name}");
+            }
+        }
     }
 
     #[test]
@@ -2325,16 +2343,21 @@ mod tests {
     fn a_click_on_a_drawn_row_maps_back_to_that_row() {
         let t0 = Instant::now();
         let after = t0 + Duration::from_secs(1);
-        let mut model = SignInModel::requesting("helloorbit.app", t0);
-        model.on_code(issued(), Duration::from_secs(582), t0);
-        let scale = 3;
+        let mut model = waiting(t0);
         let lines = model.lines(after, Language::English);
         let cancel_at = lines
             .iter()
             .position(|line| line.kind == SignInLineKind::Row(SignInRow::Cancel))
             .unwrap();
-        let y = f64::from(PAD * scale / 2 + cancel_at as u32 * (CELL_H + LINE_GAP) * scale) + 1.0;
-        assert_eq!(line_at(y, scale), Some(cancel_at));
+        let (_, _, _, layout) = sign_in_pixels(&model, after, 3.0, LIGHT);
+        let target = layout.target_for_line(cancel_at).unwrap();
+        assert_eq!(
+            layout.hit(
+                target.rect.x + target.rect.w / 2.0,
+                target.rect.y + target.rect.h / 2.0
+            ),
+            Some(cancel_at)
+        );
         assert_eq!(
             model.click(cancel_at, after),
             stardust_core::signin_window::SignInAction::Close
@@ -2350,39 +2373,24 @@ mod tests {
         let dir = std::env::temp_dir().join("stardust-sign-in-preview");
         std::fs::create_dir_all(&dir).unwrap();
         let t0 = Instant::now();
-        let mut waiting = SignInModel::requesting("helloorbit.app", t0);
-        waiting.on_code(issued(), Duration::from_secs(582), t0);
-        let mut reconnecting = waiting.clone();
-        reconnecting.on_connection("ABCD-EFGH", false);
-        let mut denied = waiting.clone();
-        denied.on_end(SignInEnd::Denied, t0);
-        let mut keychain_failed = waiting.clone();
-        keychain_failed.on_end(SignInEnd::KeychainFailed, t0);
-        let mut signed_in = waiting.clone();
-        signed_in.on_signed_in(t0);
-        let states = [
-            ("requesting", SignInModel::requesting("helloorbit.app", t0)),
-            ("waiting", waiting),
-            ("reconnecting", reconnecting),
-            ("denied", denied),
-            ("keychain-failed", keychain_failed),
-            ("signed-in", signed_in),
-        ];
-        for (name, model) in states {
-            let (pixels, width, height) = sign_in_pixels(&model, t0, 2);
-            let rgba: Vec<u8> = pixels
-                .iter()
-                .flat_map(|pixel| {
-                    let [_, red, green, blue] = pixel.to_be_bytes();
-                    [red, green, blue, 255]
-                })
-                .collect();
-            let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
-            let mut encoder = png::Encoder::new(file, width, height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(&rgba).unwrap();
+        for (name, model) in all_sign_in_states(t0) {
+            for (theme_name, theme) in [("light", LIGHT), ("dark", DARK)] {
+                let (pixels, width, height, _) = sign_in_pixels(&model, t0, 2.0, theme);
+                let rgba: Vec<u8> = pixels
+                    .iter()
+                    .flat_map(|pixel| {
+                        let [_, red, green, blue] = pixel.to_be_bytes();
+                        [red, green, blue, 255]
+                    })
+                    .collect();
+                let file =
+                    std::fs::File::create(dir.join(format!("{name}-{theme_name}.png"))).unwrap();
+                let mut encoder = png::Encoder::new(file, width, height);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().unwrap();
+                writer.write_image_data(&rgba).unwrap();
+            }
         }
     }
 
@@ -2409,16 +2417,36 @@ mod tests {
     }
 
     #[test]
-    fn settings_lines_map_back_from_the_cursor() {
-        let scale = 2;
-        let (width, height) = settings_size(52, 12, scale);
-        assert!(width > 0 && height > 0);
-        let pad = f64::from(PAD * scale / 2);
-        let step = f64::from((CELL_H + LINE_GAP) * scale);
-        assert_eq!(line_at(pad - 1.0, scale), None);
-        assert_eq!(line_at(pad, scale), Some(0));
-        assert_eq!(line_at(pad + step * 3.0 + 1.0, scale), Some(3));
-        assert_eq!(line_at(f64::NAN, scale), None);
+    fn settings_controls_map_back_from_the_logical_cursor() {
+        use crate::settings_ui::{layout_settings, LOGICAL_HEIGHT, LOGICAL_WIDTH};
+        use stardust_core::pet::{PetScale, PetSkin};
+        use stardust_core::settings::{SettingsModel, SettingsView};
+
+        let model = SettingsModel::new(false);
+        let view = SettingsView {
+            signed_in: true,
+            sign_in: SignInStage::Idle,
+            session_expiry: None,
+            interval_minutes: Some(5),
+            start_at_login: true,
+            start_at_login_available: true,
+            character_visible: true,
+            skin: PetSkin::Astronaut,
+            scale: PetScale::X2,
+            server_host: "helloorbit.app".to_string(),
+            panel: None,
+        };
+        let lines = model.lines(&view, Language::English);
+        let layout = layout_settings(&lines, LOGICAL_WIDTH, LOGICAL_HEIGHT, Language::English);
+        let first = layout.targets.first().unwrap();
+        assert_eq!(
+            layout.hit(
+                first.rect.x + first.rect.w / 2.0,
+                first.rect.y + first.rect.h / 2.0
+            ),
+            Some(first.line)
+        );
+        assert_eq!(layout.hit(-1.0, -1.0), None);
     }
 
     #[test]

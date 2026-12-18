@@ -31,6 +31,7 @@ mod notify;
 mod oauth;
 mod routing;
 mod settings_ui;
+mod sign_in_ui;
 mod signin;
 mod sprites;
 #[cfg(test)]

@@ -18,7 +18,6 @@ const TITLE_Y: f32 = 24.0;
 const MAIN_ROWS_Y: f32 = 118.0;
 const MAIN_ROW_H: f32 = 46.0;
 const PANEL_Y: f32 = 108.0;
-const PANEL_ENTRY_H: f32 = 70.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {

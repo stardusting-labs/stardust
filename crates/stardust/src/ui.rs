@@ -120,7 +120,6 @@ pub struct TextStyle {
     pub size: f32,
     pub color: u32,
     pub mono: bool,
-    pub center: bool,
 }
 
 impl TextStyle {
@@ -129,17 +128,11 @@ impl TextStyle {
             size,
             color,
             mono: false,
-            center: false,
         }
     }
 
     pub const fn mono(mut self) -> Self {
         self.mono = true;
-        self
-    }
-
-    pub const fn centered(mut self) -> Self {
-        self.center = true;
         self
     }
 }
@@ -245,10 +238,6 @@ impl<'a> Canvas<'a> {
                 self.blend_pixel(x, y, color, coverage);
             }
         }
-    }
-
-    pub fn fill_rect(&mut self, rect: Rect, color: u32) {
-        self.rounded(rect, 0.0, color);
     }
 
     pub fn stroke_round(&mut self, rect: Rect, radius: f32, width: f32, color: u32) {
