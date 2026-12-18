@@ -13,6 +13,8 @@ use stardust_core::settings::{Line, LineKind, PanelRow, Row, SettingsView};
 
 pub const LOGICAL_WIDTH: f32 = 540.0;
 pub const LOGICAL_HEIGHT: f32 = 540.0;
+/// A compact page still leaves room for its title, controls, and hint.
+pub const MIN_LOGICAL_HEIGHT: f32 = 260.0;
 const PAD: f32 = 24.0;
 const TITLE_Y: f32 = 24.0;
 const MAIN_ROWS_Y: f32 = 118.0;
@@ -154,6 +156,90 @@ fn screen_of(lines: &[Line]) -> Screen {
     }
 }
 
+/// The bottom of the last ordinary main row. Done follows it with a 20 px gap.
+fn main_content_bottom(lines: &[Line]) -> f32 {
+    let mut y = MAIN_ROWS_Y;
+    for line in lines {
+        let LineKind::Row(row) = line.kind else {
+            continue;
+        };
+        if row == Row::Done {
+            continue;
+        }
+        y += MAIN_ROW_H;
+        if row == Row::Account {
+            y += ACCOUNT_GAP;
+        }
+    }
+    y
+}
+
+/// The bottom of the last integrations control, before Back.
+fn panel_content_bottom(lines: &[Line]) -> f32 {
+    let mut y = PANEL_Y;
+    for line in lines {
+        match line.kind {
+            LineKind::Panel(PanelRow::Toggle(_)) => y += 76.0,
+            LineKind::Panel(PanelRow::NextPage) => y += 48.0,
+            _ => {}
+        }
+    }
+    y
+}
+
+/// Where the consent buttons start. With real fonts, measure the same wrapped
+/// lines that paint_consent draws; without them, estimate one line per model
+/// row, which is enough for the model's already wrapped text.
+fn consent_buttons_y(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
+    let mut y = 72.0;
+    if let Some(fonts) = fonts {
+        let mut pixel = [0u32; 1];
+        let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, crate::ui::LIGHT);
+        for line in lines.iter().filter(|line| line.kind == LineKind::Info) {
+            let style = if y < 100.0 {
+                label_style(canvas.theme)
+            } else {
+                muted_style(canvas.theme)
+            };
+            let wrapped = canvas.wrap_text(fonts, &line.text, style, LOGICAL_WIDTH - PAD * 2.0);
+            y += wrapped.len() as f32 * 22.0;
+        }
+    } else {
+        y += lines
+            .iter()
+            .filter(|line| line.kind == LineKind::Info)
+            .count() as f32
+            * 22.0;
+    }
+    y + 26.0
+}
+
+fn measured_logical_height(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
+    let content = match screen_of(lines) {
+        Screen::Main => main_content_bottom(lines) + 88.0,
+        Screen::Panel => panel_content_bottom(lines) + 88.0,
+        // Leave room for the hint below both buttons, not behind them.
+        Screen::Consent => consent_buttons_y(lines, fonts) + 96.0,
+    };
+    content.max(MIN_LOGICAL_HEIGHT)
+}
+
+/// Natural height of the page described by the model's lines. Main, panel and
+/// consent each keep their own height, while a state change that does not
+/// change the page keeps the same height.
+pub fn logical_height(lines: &[Line]) -> f32 {
+    measured_logical_height(lines, None)
+}
+
+/// The same height using the real font metrics, so a wrapped consent line
+/// cannot push the buttons out of the window.
+pub fn logical_height_with_fonts(lines: &[Line], fonts: &Fonts) -> f32 {
+    match screen_of(lines) {
+        Screen::Consent => measured_logical_height(lines, Some(fonts)),
+        Screen::Main | Screen::Panel => logical_height(lines),
+    }
+}
+
 /// Build the layout from the same model lines that supply the actions. The
 /// line index in each target is what `SettingsModel::click` expects.
 pub fn layout_settings(
@@ -162,9 +248,31 @@ pub fn layout_settings(
     height: f32,
     language: Language,
 ) -> SettingsLayout {
+    layout_settings_inner(lines, width, height, language, None)
+}
+
+/// Layout with real text metrics, used by the painter.
+pub fn layout_settings_with_fonts(
+    lines: &[Line],
+    width: f32,
+    height: f32,
+    language: Language,
+    fonts: &Fonts,
+) -> SettingsLayout {
+    layout_settings_inner(lines, width, height, language, Some(fonts))
+}
+
+fn layout_settings_inner(
+    lines: &[Line],
+    width: f32,
+    _height: f32,
+    language: Language,
+    fonts: Option<&Fonts>,
+) -> SettingsLayout {
     let mut targets = Vec::new();
     match screen_of(lines) {
         Screen::Main => {
+            let done_y = main_content_bottom(lines) + 20.0;
             let mut y = MAIN_ROWS_Y;
             for (index, line) in lines.iter().enumerate() {
                 let LineKind::Row(row) = line.kind else {
@@ -173,7 +281,7 @@ pub fn layout_settings(
                 if row == Row::Done {
                     targets.push(Target {
                         line: index,
-                        rect: Rect::new(width - PAD - 132.0, height - 68.0, 132.0, 44.0),
+                        rect: Rect::new(width - PAD - 132.0, done_y, 132.0, 44.0),
                         kind: TargetKind::Primary,
                     });
                     continue;
@@ -195,6 +303,7 @@ pub fn layout_settings(
             }
         }
         Screen::Panel => {
+            let back_y = panel_content_bottom(lines) + 20.0;
             let mut y = PANEL_Y;
             let mut index = 0;
             while index < lines.len() {
@@ -234,7 +343,7 @@ pub fn layout_settings(
                     }
                     PanelRow::Back => targets.push(Target {
                         line: index,
-                        rect: Rect::new(width - PAD - 112.0, height - 68.0, 112.0, 44.0),
+                        rect: Rect::new(width - PAD - 112.0, back_y, 112.0, 44.0),
                         kind: TargetKind::Primary,
                     }),
                     PanelRow::Accept | PanelRow::Cancel => {}
@@ -243,11 +352,7 @@ pub fn layout_settings(
             }
         }
         Screen::Consent => {
-            let info_lines = lines
-                .iter()
-                .filter(|line| line.kind == LineKind::Info)
-                .count();
-            let buttons_y = (108.0 + info_lines as f32 * 24.0 + 18.0).min(height - 68.0 - 44.0);
+            let buttons_y = consent_buttons_y(lines, fonts);
             let has_accept = lines
                 .iter()
                 .any(|line| matches!(line.kind, LineKind::Panel(PanelRow::Accept)));
@@ -283,16 +388,25 @@ pub fn layout_settings(
     SettingsLayout { targets }
 }
 
-pub fn physical_size(scale: f32) -> (u32, u32) {
+pub fn physical_size_for(scale: f32, logical_height: f32) -> (u32, u32) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
+    let logical_height = if logical_height.is_finite() && logical_height > 0.0 {
+        logical_height
+    } else {
+        LOGICAL_HEIGHT
+    };
     (
         (LOGICAL_WIDTH * scale).round() as u32,
-        (LOGICAL_HEIGHT * scale).round() as u32,
+        (logical_height * scale).round() as u32,
     )
+}
+
+pub fn physical_size(scale: f32) -> (u32, u32) {
+    physical_size_for(scale, LOGICAL_HEIGHT)
 }
 
 fn clean(text: &str) -> &str {
@@ -613,7 +727,8 @@ fn paint_panel(
             LineKind::Hint => {
                 let style = muted_style(theme);
                 let text = canvas.fit_text(fonts, &line.text, style, 300.0);
-                canvas.text(fonts, &text, PAD, 480.0, style);
+                let (_, height) = canvas.logical_size();
+                canvas.text(fonts, &text, PAD, height - 40.0, style);
             }
             _ => {}
         }
@@ -647,7 +762,7 @@ fn paint_consent(
                     muted_style(theme)
                 };
                 let wrapped = canvas.wrap_text(fonts, &line.text, style, LOGICAL_WIDTH - PAD * 2.0);
-                for text in wrapped.iter().take(3) {
+                for text in &wrapped {
                     canvas.text(fonts, text, PAD, y, style);
                     y += 22.0;
                 }
@@ -682,7 +797,8 @@ fn paint_consent(
             LineKind::Hint => {
                 let style = muted_style(theme);
                 let text = canvas.fit_text(fonts, &line.text, style, 300.0);
-                canvas.text(fonts, &text, PAD, 480.0, style);
+                let (_, height) = canvas.logical_size();
+                canvas.text(fonts, &text, PAD, height - 40.0, style);
             }
             _ => {}
         }
@@ -706,7 +822,7 @@ pub fn paint_settings(
         width as f32 / scale.max(0.1),
         height as f32 / scale.max(0.1),
     );
-    let layout = layout_settings(lines, logical_width, logical_height, language);
+    let layout = layout_settings_with_fonts(lines, logical_width, logical_height, language, fonts);
     let mut canvas = Canvas::new(pixels, width, height, scale, theme);
     canvas.clear();
     match screen_of(lines) {
@@ -719,13 +835,17 @@ pub fn paint_settings(
 
 #[cfg(test)]
 mod tests {
-    use super::{layout_settings, paint_settings, SettingsErrors, LOGICAL_HEIGHT, LOGICAL_WIDTH};
+    use super::{
+        layout_settings, layout_settings_with_fonts, logical_height_with_fonts, paint_settings,
+        SettingsErrors, LOGICAL_HEIGHT, LOGICAL_WIDTH, MIN_LOGICAL_HEIGHT,
+    };
     use crate::ui::{Fonts, DARK, LIGHT};
     use stardust_core::i18n::Language;
     use stardust_core::integrations::IntegrationKind;
     use stardust_core::pet::{PetScale, PetSkin};
     use stardust_core::settings::{
-        LineKind, PanelEntry, PanelRow, PanelView, Row, SettingsModel, SettingsView, SignInStage,
+        Key, LineKind, PanelEntry, PanelRow, PanelView, Row, SettingsModel, SettingsView,
+        SignInStage,
     };
 
     fn view() -> SettingsView {
@@ -865,6 +985,108 @@ mod tests {
             assert!(target.rect.w >= 32.0 && target.rect.h >= 32.0, "{kind:?}");
         }
         assert_eq!(layout.primary_count(), 1);
+    }
+
+    #[test]
+    fn each_settings_page_has_its_own_fitted_height_without_clipping_or_state_jumps() {
+        let fonts = Fonts::new();
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        let main = model.lines(&view, Language::English);
+        let main_height = logical_height_with_fonts(&main, &fonts);
+        assert_eq!(main_height, LOGICAL_HEIGHT);
+
+        let mut signed_in = view.clone();
+        signed_in.signed_in = true;
+        assert_eq!(
+            logical_height_with_fonts(&model.lines(&signed_in, Language::English), &fonts),
+            main_height,
+            "signing in changes the account text, not the page height"
+        );
+        let main_layout = layout_settings_with_fonts(
+            &main,
+            LOGICAL_WIDTH,
+            main_height,
+            Language::English,
+            &fonts,
+        );
+        assert!(main_layout
+            .targets
+            .iter()
+            .all(|target| target.rect.bottom() <= main_height - 24.0));
+
+        model.open_panel();
+        let panel = model.lines(&view, Language::English);
+        let panel_height = logical_height_with_fonts(&panel, &fonts);
+        assert!(panel_height >= MIN_LOGICAL_HEIGHT);
+        assert!(panel_height < main_height);
+        let panel_layout = layout_settings_with_fonts(
+            &panel,
+            LOGICAL_WIDTH,
+            panel_height,
+            Language::English,
+            &fonts,
+        );
+        assert!(panel_layout
+            .targets
+            .iter()
+            .all(|target| target.rect.bottom() <= panel_height - 24.0));
+        let next = panel
+            .iter()
+            .position(|line| line.kind == LineKind::Panel(PanelRow::NextPage))
+            .and_then(|index| panel_layout.target_for_line(index))
+            .unwrap();
+        let back = panel
+            .iter()
+            .position(|line| line.kind == LineKind::Panel(PanelRow::Back))
+            .and_then(|index| panel_layout.target_for_line(index))
+            .unwrap();
+        assert!(next.rect.bottom() <= back.rect.y);
+        assert_eq!(back.rect.bottom(), panel_height - 24.0);
+
+        let mut consent_view = view.clone();
+        let entry = &mut consent_view.panel.as_mut().unwrap().entries[0];
+        entry.on = false;
+        entry.needs_consent = true;
+        let mut consent_model = SettingsModel::new(false);
+        consent_model.open_panel();
+        assert_eq!(
+            consent_model.handle_key(Key::Activate, &consent_view),
+            stardust_core::settings::SettingsAction::Moved
+        );
+        let consent = consent_model.lines(&consent_view, Language::English);
+        assert!(consent
+            .iter()
+            .any(|line| line.kind == LineKind::Panel(PanelRow::Accept)));
+        let consent_height = logical_height_with_fonts(&consent, &fonts);
+        assert!(consent_height >= MIN_LOGICAL_HEIGHT);
+        assert!(consent_height < panel_height);
+        let consent_layout = layout_settings_with_fonts(
+            &consent,
+            LOGICAL_WIDTH,
+            consent_height,
+            Language::English,
+            &fonts,
+        );
+        let accept = consent
+            .iter()
+            .position(|line| line.kind == LineKind::Panel(PanelRow::Accept))
+            .and_then(|index| consent_layout.target_for_line(index))
+            .unwrap();
+        assert_eq!(accept.rect.bottom() + 12.0, consent_height - 40.0);
+        assert!(consent_layout
+            .targets
+            .iter()
+            .all(|target| target.rect.bottom() <= consent_height - 52.0));
+        consent_model.handle_key(Key::Down, &consent_view);
+        assert_eq!(
+            logical_height_with_fonts(
+                &consent_model.lines(&consent_view, Language::English),
+                &fonts
+            ),
+            consent_height,
+            "moving consent focus cannot resize the page"
+        );
     }
 
     #[test]

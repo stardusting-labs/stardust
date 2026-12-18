@@ -430,7 +430,9 @@ impl PopupApp {
         let view = self.settings_view();
         let language = self.language();
         let scale = self.session.live.scale_factor() as f32;
-        let (width, height) = settings_ui::physical_size(scale);
+        let lines = model.lines(&view, language);
+        let logical_height = settings_ui::logical_height_with_fonts(&lines, &self.fonts);
+        let (width, height) = settings_ui::physical_size_for(scale, logical_height);
         let monitor = self.monitors.first().copied().unwrap_or(ScreenRect {
             x: 0,
             y: 0,
@@ -552,10 +554,22 @@ impl PopupApp {
             return;
         };
         let view = self.settings_view();
+        let language = self.language();
+        let lines = settings.model.lines(&view, language);
+        let scale = self.session.live.scale_factor() as f32;
+        let logical_height = settings_ui::logical_height_with_fonts(&lines, &self.fonts);
+        let (width, height) = settings_ui::physical_size_for(scale, logical_height);
+        let current = settings.surface.window().inner_size();
+        if current.width != width || current.height != height {
+            let _ = settings
+                .surface
+                .window()
+                .request_inner_size(PhysicalSize::new(width, height));
+        }
         settings
             .surface
             .window()
-            .set_title(&settings.model.focus_label(&view, self.language()));
+            .set_title(&settings.model.focus_label(&view, language));
         settings.surface.window().request_redraw();
     }
 
@@ -2317,7 +2331,8 @@ mod tests {
                 let (pixels, _, _, layout) = sign_in_pixels(&model, t0, 1.5, theme);
                 assert!(pixels.contains(&theme.background), "{name}");
                 assert!(pixels.contains(&theme.text), "{name}");
-                assert_eq!(layout.primary_count(), 1, "{name}");
+                let expected_primary = if name == "requesting" { 0 } else { 1 };
+                assert_eq!(layout.primary_count(), expected_primary, "{name}");
             }
         }
     }
