@@ -1,5 +1,18 @@
 # Third-party notices
 
+## Geist and Geist Mono (OFL-1.1) — stardust/assets/fonts/*
+
+Source: https://github.com/vercel/geist-font/releases/tag/v1.10.0
+
+Release archive: `geist-font-v1.10.0.zip`
+
+Archive SHA-256: `d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232`
+
+- `Geist/variable/Geist[wght].ttf` — SHA-256 `7f57c0a648bad24a125960ce59b4e646c9ee9ebcdaf4b36f4eeca32eb54d847a`
+- `GeistMono/variable/GeistMono[wght].ttf` — SHA-256 `12c9e2219aee52933fcd7d75dbd41884c0cd470144d7d3f89fb302f332c1f8d2`
+
+The SIL Open Font License 1.1 text is in `crates/stardust/assets/fonts/OFL.txt`.
+
 ## Kenney assets (CC0 1.0) — pets/astronaut/*, pets/bubbles/*
 Pixel Platformer and Emotes Pack by Kenney (www.kenney.nl), CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/). Credit not required; thanks to Kenney.
 

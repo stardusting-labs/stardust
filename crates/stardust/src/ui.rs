@@ -89,7 +89,7 @@ impl Rect {
     }
 }
 
-/// Embedded interface and code fonts. Both are SIL Open Font License 1.1.
+/// Embedded Geist and Geist Mono fonts, both SIL Open Font License 1.1.
 pub struct Fonts {
     regular: FontRef<'static>,
     medium: FontRef<'static>,
@@ -100,21 +100,22 @@ pub struct Fonts {
 impl Fonts {
     pub fn new() -> Self {
         let mut regular =
-            FontRef::try_from_slice(include_bytes!("../assets/fonts/Figtree[wght].ttf"))
-                .expect("embedded Figtree font is valid");
+            FontRef::try_from_slice(include_bytes!("../assets/fonts/Geist[wght].ttf"))
+                .expect("embedded Geist font is valid");
         let mut medium = regular.clone();
         let mut semibold = regular.clone();
         let _ = regular.set_variation(b"wght", 400.0);
         let _ = medium.set_variation(b"wght", 500.0);
         let _ = semibold.set_variation(b"wght", 600.0);
+        let mut mono =
+            FontRef::try_from_slice(include_bytes!("../assets/fonts/GeistMono[wght].ttf"))
+                .expect("embedded Geist Mono font is valid");
+        let _ = mono.set_variation(b"wght", 400.0);
         Self {
             regular,
             medium,
             semibold,
-            mono: FontRef::try_from_slice(include_bytes!(
-                "../assets/fonts/IBMPlexMono-Regular.ttf"
-            ))
-            .expect("embedded IBM Plex Mono font is valid"),
+            mono,
         }
     }
 
