@@ -12,14 +12,15 @@ targets = [
 all-features = false
 
 [advisories]
+yanked = "warn"
 ignore = [
   # ttf-parser is pulled in by winit's Wayland decorations. No upgrade exists.
   "RUSTSEC-2026-0192",
   # zvariant, zbus_names, and zvariant_derive were folded into zbus 6.
   # The tray, keychain, and notification crates still depend on zbus 5.
-  "RUSTSEC-2026-0370",
-  "RUSTSEC-2026-0371",
-  "RUSTSEC-2026-0372",
+  { id = "RUSTSEC-2026-0370", reason = "unmaintained zvariant; no patched release in the keyring dependency line; review by 2027-03-17" },
+  { id = "RUSTSEC-2026-0371", reason = "unmaintained zbus_names; no patched release in the keyring dependency line; review by 2027-03-17" },
+  { id = "RUSTSEC-2026-0372", reason = "unmaintained zvariant_derive; no patched release in the keyring dependency line; review by 2027-03-17" },
   # Unmaintained crates pulled in only by the default-off gpui-kit-spike feature (gpui-kit 0.9.1).
   { id = "RUSTSEC-2024-0384", reason = "instant: accepted pre-launch per t5335s24151; replace after launch" },
   { id = "RUSTSEC-2024-0436", reason = "paste: accepted pre-launch per t5335s24151; replace after launch" },
@@ -43,7 +44,9 @@ allow = [
   "CDLA-Permissive-2.0",
   "ISC",
   "MIT",
+  "MIT-0",
   "MPL-2.0",
+  "OpenSSL",
   "Unicode-3.0",
   "Unicode-DFS-2016",
   "Unlicense",
