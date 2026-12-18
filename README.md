@@ -55,6 +55,26 @@ Release archives are built by the `release-build` GitHub Actions workflow, which
 
 See also [PRIVACY.md](PRIVACY.md).
 
+## Free check with HelloOrbit
+
+Run a simple free check at https://helloorbit.app.
+
+For deeper checks, build the free MCP from this repository:
+
+```sh
+cargo build --release -p stardust-open --bin helloorbit-mcp
+```
+
+Add `target/release/helloorbit-mcp` to your MCP client as a stdio server with
+the `serve` argument. The local tools work without an account or network.
+Endpoint observation accepts only a domain value that you provide. It sends
+that domain to HelloOrbit and receives cryptographic metadata. It does not
+collect source code, files, secrets, or tenant data. The observation engine
+stays on the HelloOrbit server.
+
+Automatic fix PRs, cloud, monitoring, and team features are paid HelloOrbit
+features.
+
 ## Settings and first start
 
 The first start opens a small settings window. It is also under Settings in the tray menu. It has:
