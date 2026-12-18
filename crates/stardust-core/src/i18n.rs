@@ -358,7 +358,7 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInReconnectingShort => "Still trying to connect",
         Msg::SignInBrowserFailed => "No browser opened. Go to the HelloOrbit account page.",
         Msg::SignInCopied => "Code copied",
-        Msg::SignInCopyFailed => "Could not copy. Type the code instead",
+        Msg::SignInCopyFailed => "Could not copy. Type the code on the HelloOrbit page.",
         Msg::SignInSignedInTo => "Signed in to",
         Msg::SignInDeniedHeading => "Sign-in was not approved",
         Msg::SignInDeniedDetail => {

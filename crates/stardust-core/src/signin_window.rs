@@ -1341,9 +1341,8 @@ mod tests {
         assert_eq!(rows(&before), rows(&after));
         assert!(line_text(&model, t0).contains(&"Code copied".to_string()));
         model.note_copied(false);
-        assert!(
-            line_text(&model, t0).contains(&"Could not copy. Type the code instead".to_string())
-        );
+        assert!(line_text(&model, t0)
+            .contains(&"Could not copy. Type the code on the HelloOrbit page.".to_string()));
         model.note_browser_failed();
         assert!(line_text(&model, t0)
             .contains(&"No browser opened. Go to the HelloOrbit account page.".to_string()));
