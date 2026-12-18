@@ -343,6 +343,16 @@ impl fmt::Debug for DeviceAuthorization {
     }
 }
 
+impl DeviceAuthorization {
+    #[must_use]
+    pub fn browser_url(&self) -> Option<&str> {
+        self.verification_uri_complete
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .or(Some(self.verification_uri.as_str()))
+    }
+}
+
 #[derive(Deserialize)]
 struct TokenResponse {
     access_token: Option<String>,
@@ -399,10 +409,18 @@ impl DeviceFlow {
             serde_json::from_slice(&bytes).map_err(|_| AuthError::InvalidResponse)?;
         if authorization.device_code.is_empty()
             || authorization.user_code.is_empty()
+            || authorization.user_code.len() > 128
+            || authorization.user_code.chars().any(char::is_control)
             || authorization.expires_in == 0
             || authorization.expires_in > 3_600
         {
             return Err(AuthError::InvalidResponse);
+        }
+        validate_verification_url(&authorization.verification_uri)?;
+        if let Some(complete) = authorization.verification_uri_complete.as_deref()
+            && !complete.is_empty()
+        {
+            validate_verification_url(complete)?;
         }
         Ok(authorization)
     }
@@ -481,6 +499,21 @@ async fn read_response(
     Ok((status, bytes.to_vec()))
 }
 
+fn validate_verification_url(value: &str) -> Result<(), AuthError> {
+    if value.is_empty() || value.len() > 2048 || value.chars().any(char::is_control) {
+        return Err(AuthError::InvalidResponse);
+    }
+    let url = Url::parse(value).map_err(|_| AuthError::InvalidResponse)?;
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return Err(AuthError::InvalidResponse);
+    }
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if is_loopback(&url) => Ok(()),
+        _ => Err(AuthError::InvalidResponse),
+    }
+}
+
 fn validate_auth_url(value: &str) -> Result<(), AuthError> {
     if value.is_empty() || value.len() > 2048 {
         return Err(AuthError::InvalidResponse);
@@ -523,4 +556,51 @@ fn is_origin(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 2048
         && origin_for_url(value).is_ok_and(|origin| origin == value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn authorization(complete: Option<&str>) -> DeviceAuthorization {
+        DeviceAuthorization {
+            device_code: "device-secret".to_owned(),
+            user_code: "ABCD-EFGH".to_owned(),
+            verification_uri: "https://helloorbit.app/activate".to_owned(),
+            verification_uri_complete: complete.map(str::to_owned),
+            expires_in: 600,
+            interval: Some(5),
+        }
+    }
+
+    #[test]
+    fn browser_url_prefers_the_complete_verification_link() {
+        let complete = "https://helloorbit.app/activate?code=ABCD-EFGH";
+        assert_eq!(authorization(Some(complete)).browser_url(), Some(complete));
+        assert_eq!(
+            authorization(Some("")).browser_url(),
+            Some("https://helloorbit.app/activate")
+        );
+    }
+
+    #[test]
+    fn verification_url_rejects_non_web_and_control_characters() {
+        for value in [
+            "javascript:alert(1)",
+            "file:///tmp/activate",
+            "https://user:pass@helloorbit.app/activate",
+            "https://helloorbit.app/activate\n",
+            "http://example.com/activate",
+        ] {
+            assert!(
+                validate_verification_url(value).is_err(),
+                "accepted {value:?}"
+            );
+        }
+        assert!(validate_verification_url("https://helloorbit.app/activate").is_ok());
+        assert!(
+            validate_verification_url("https://helloorbit.app/activate?code=ABCD-EFGH").is_ok()
+        );
+        assert!(validate_verification_url("http://127.0.0.1:8080/activate").is_ok());
+    }
 }

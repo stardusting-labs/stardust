@@ -128,6 +128,11 @@ pub async fn login() -> RuntimeResult<()> {
     if let Some(complete) = authorization.verification_uri_complete.as_deref() {
         println!("Verification link: {complete}");
     }
+    if let Some(url) = authorization.browser_url()
+        && open::that_detached(url).is_err()
+    {
+        println!("Could not open a browser. Use the verification link above.");
+    }
     let token = flow.wait_for_token(&authorization).await?;
     store_token_set(keyring_store().as_ref(), &token)?;
     println!("Signed in to HelloOrbit.");
