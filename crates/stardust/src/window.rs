@@ -2096,6 +2096,23 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_window_maps_the_documented_keys() {
+        use stardust_core::settings::Key;
+        use winit::keyboard::{Key as WinitKey, NamedKey};
+
+        let key = |named, shift| super::window_key(&WinitKey::Named(named), shift);
+        assert_eq!(key(NamedKey::Tab, false), Some(Key::Tab));
+        assert_eq!(key(NamedKey::Tab, true), Some(Key::BackTab));
+        assert_eq!(key(NamedKey::ArrowUp, false), Some(Key::Up));
+        assert_eq!(key(NamedKey::ArrowDown, false), Some(Key::Down));
+        assert_eq!(key(NamedKey::ArrowLeft, false), Some(Key::Left));
+        assert_eq!(key(NamedKey::ArrowRight, false), Some(Key::Right));
+        assert_eq!(key(NamedKey::Enter, false), Some(Key::Activate));
+        assert_eq!(key(NamedKey::Space, false), Some(Key::Activate));
+        assert_eq!(key(NamedKey::Escape, false), Some(Key::Escape));
+    }
+
+    #[test]
     fn a_click_on_a_drawn_row_maps_back_to_that_row() {
         let t0 = Instant::now();
         let after = t0 + Duration::from_secs(1);
