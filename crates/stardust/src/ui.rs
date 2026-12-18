@@ -17,6 +17,7 @@ use stardust_core::a11y::{
 pub const WINDOW_WIDTH: f32 = 413.0;
 pub const TITLE_HEIGHT: f32 = 40.0;
 pub const WINDOW_RADIUS: f32 = 12.0;
+pub const FOCUS_RING_RADIUS: f32 = 8.0;
 pub const MIN_TARGET: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,7 +371,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn focus_ring(&mut self, rect: Rect) {
-        self.stroke_round(rect.outset(3.0), 8.0, 2.0, self.theme.focus);
+        self.stroke_round(rect.outset(3.0), FOCUS_RING_RADIUS, 2.0, self.theme.focus);
     }
 
     fn font<'b>(&self, fonts: &'b Fonts, style: TextStyle) -> &'b FontRef<'static> {

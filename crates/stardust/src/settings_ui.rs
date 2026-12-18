@@ -6,7 +6,7 @@
 
 use crate::ui::{
     paint_title_bar, title_back_rect, title_close_rect, ButtonKind, Canvas, Fonts, Rect, TextStyle,
-    Theme, TITLE_HEIGHT, WINDOW_WIDTH,
+    Theme, FOCUS_RING_RADIUS, TITLE_HEIGHT, WINDOW_WIDTH,
 };
 use stardust_core::i18n::{tr, Language, Msg};
 use stardust_core::pet::{PetPose, PetSkin};
@@ -598,10 +598,36 @@ fn focus_content_inset(line: &Line) -> f32 {
     }
 }
 
+const HOVER_OUTSET_X: f32 = 8.0;
+const HOVER_INSET_Y: f32 = 2.0;
+const HOVER_RADIUS: f32 = FOCUS_RING_RADIUS;
+const HOVER_FILL_ALPHA: f32 = 0.4;
+
+/// The hover band follows the row content, not the full window: 8 px outside
+/// the label and control, and 2 px inside the divider lines.
+fn hover_rect(rect: Rect) -> Rect {
+    Rect::new(
+        rect.x - HOVER_OUTSET_X,
+        rect.y + HOVER_INSET_Y,
+        rect.w + HOVER_OUTSET_X * 2.0,
+        rect.h - HOVER_INSET_Y * 2.0,
+    )
+}
+
+/// Divider colour at 40 percent over the window background.
+fn hover_fill(theme: Theme) -> u32 {
+    let mix = |shift: u32| {
+        let background = ((theme.background >> shift) & 0xFF) as f32;
+        let divider = ((theme.border >> shift) & 0xFF) as f32;
+        (background + (divider - background) * HOVER_FILL_ALPHA).round() as u32
+    };
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
 fn paint_hover(canvas: &mut Canvas<'_>, rect: Rect, index: usize, hovered: Option<usize>) {
     if hovered == Some(index) {
-        let color = canvas.theme.border;
-        canvas.fill_rect(rect, color);
+        let color = hover_fill(canvas.theme);
+        canvas.rounded(hover_rect(rect), HOVER_RADIUS, color);
     }
 }
 
@@ -723,9 +749,6 @@ fn paint_account(
             false,
         );
     }
-    if line.show_focus {
-        canvas.focus_ring(rect);
-    }
 }
 
 fn paint_choice_value(
@@ -780,9 +803,6 @@ fn paint_switch_row(
     };
     let track = Rect::new(351.0 - inset, rect.y + (ROW_H - 22.0) / 2.0, 38.0, 22.0);
     canvas.switch(track, on, false);
-    if line.show_focus {
-        canvas.focus_ring(rect);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -836,9 +856,6 @@ fn paint_main(
                         if choice_value_visible(popup, rect) {
                             paint_choice_value(canvas, fonts, rect, row, view, language, inset);
                         }
-                        if line.show_focus {
-                            canvas.focus_ring(rect);
-                        }
                     }
                     Row::Done => {}
                 }
@@ -857,6 +874,16 @@ fn paint_main(
                 );
             }
             LineKind::Panel(_) | LineKind::Choice(_) => {}
+        }
+    }
+
+    // Focus is painted after every row's hover fill so all four sides of the
+    // ring stay visible, including over the band of the next row.
+    for (index, line) in lines.iter().enumerate() {
+        if line.show_focus && matches!(line.kind, LineKind::Row(_)) {
+            if let Some(target) = layout.target_for_line(index) {
+                canvas.focus_ring(target.rect);
+            }
         }
     }
 
@@ -908,6 +935,7 @@ fn paint_panel(
     let theme = canvas.theme;
     let panel = view.panel.as_ref();
     let mut y = PANEL_ROW_Y;
+    let mut focus_rects = Vec::new();
     // With no saved place, the model's two information lines use the same
     // row rhythm as a real destination. This keeps the note below the empty
     // state instead of painting it through that state.
@@ -981,7 +1009,7 @@ fn paint_panel(
                 let track = Rect::new(351.0 - inset, y + 19.0, 38.0, 22.0);
                 canvas.switch(track, entry.on, false);
                 if line.show_focus {
-                    canvas.focus_ring(Rect::new(PAD, y, CONTENT_W, PANEL_ROW_H));
+                    focus_rects.push(Rect::new(PAD, y, CONTENT_W, PANEL_ROW_H));
                 }
                 y += PANEL_ROW_H;
                 canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
@@ -1015,7 +1043,7 @@ fn paint_panel(
                         theme.muted,
                     );
                     if line.show_focus {
-                        canvas.focus_ring(target.rect);
+                        focus_rects.push(target.rect);
                     }
                 }
                 y += NEXT_PAGE_H;
@@ -1023,7 +1051,7 @@ fn paint_panel(
             }
             LineKind::Panel(PanelRow::Back) => {
                 if line.show_focus {
-                    canvas.focus_ring(title_back_rect());
+                    focus_rects.push(title_back_rect());
                 }
             }
             LineKind::Panel(PanelRow::Accept | PanelRow::Cancel) => {}
@@ -1040,6 +1068,11 @@ fn paint_panel(
             note_y + index as f32 * NOTE_LINE_H,
             muted_style(theme),
         );
+    }
+    // Hover is painted with each row; focus goes on after every row so a
+    // neighbouring row's band cannot cover any side of the ring.
+    for rect in focus_rects {
+        canvas.focus_ring(rect);
     }
 }
 
@@ -1632,6 +1665,79 @@ mod tests {
             .iter()
             .filter(|line| !line.show_focus)
             .all(|line| focus_content_inset(line) == 0.0));
+    }
+
+    #[test]
+    fn the_hover_band_is_eight_pixels_outside_and_two_inside_the_row_lines() {
+        let row = super::Rect::new(24.0, 124.0, 365.0, 48.0);
+        let band = super::hover_rect(row);
+        assert_eq!((band.x, band.y, band.w, band.h), (16.0, 126.0, 381.0, 44.0));
+        assert_eq!(super::HOVER_RADIUS, crate::ui::FOCUS_RING_RADIUS);
+    }
+
+    #[test]
+    fn hover_fill_is_quiet_and_keeps_text_contrast_in_both_themes() {
+        assert_eq!(super::hover_fill(LIGHT), 0x00F0_E8D7);
+        assert_eq!(super::hover_fill(DARK), 0x0021_2325);
+        for (name, theme) in [("light", LIGHT), ("dark", DARK)] {
+            let fill = super::hover_fill(theme);
+            for (role, color) in [
+                ("heading", theme.heading),
+                ("body", theme.text),
+                ("quiet", theme.muted),
+            ] {
+                let ratio = contrast_ratio(color, fill);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} {role} contrast on hover is {ratio:.2}:1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hover_on_the_next_row_does_not_cover_any_side_of_the_focus_ring() {
+        let fonts = Fonts::new();
+        let view = view();
+        let model = SettingsModel::new(false);
+        let mut lines = model.lines(&view, Language::English);
+        let check = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Row(Row::CheckEvery))
+            .unwrap();
+        let next = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Row(Row::StartAtLogin))
+            .unwrap();
+        for (index, line) in lines.iter_mut().enumerate() {
+            line.focused = index == check;
+            line.show_focus = index == check;
+        }
+        let mut pixels = vec![0; 413 * 436];
+        let layout = paint_settings_with_hover(
+            &mut pixels,
+            413,
+            436,
+            1.0,
+            LIGHT,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+            Some(next),
+        );
+        let rect = layout.target_for_line(check).unwrap().rect;
+        let mid_y = rect.y + rect.h / 2.0;
+        for (x, y) in [
+            (rect.x + rect.w / 2.0, rect.y - 2.0),
+            (rect.x + rect.w / 2.0, rect.bottom() + 2.0),
+            (rect.x - 2.0, mid_y),
+            (rect.right() + 2.0, mid_y),
+        ] {
+            let pixel = pixels[y as usize * 413 + x as usize];
+            assert_eq!(pixel, LIGHT.focus, "focus ring covered at {x},{y}");
+        }
     }
 
     #[test]
