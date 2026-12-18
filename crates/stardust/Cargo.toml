@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 stardust-core = { path = "../stardust-core" }
+ab_glyph = "0.2.32"
 arboard = { version = "3.7.0", default-features = false }
 chrono = { workspace = true }
 cpal = "=0.18.2"

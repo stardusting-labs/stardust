@@ -35,6 +35,7 @@ mod sprites;
 #[cfg(test)]
 mod testmock;
 mod tray;
+mod ui;
 mod window;
 
 use std::process::ExitCode;
