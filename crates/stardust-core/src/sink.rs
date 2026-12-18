@@ -1111,7 +1111,9 @@ mod tests {
             assert!(!body.contains("helloorbit.app\""), "{kind:?}: {body}");
             assert_eq!(
                 what_is_sent(integration),
-                Some("Alert title, severity, time, and HelloOrbit link. Nothing else.")
+                Some(
+                    "It sends the alert title, severity, time and a HelloOrbit link. Nothing else."
+                )
             );
         }
 

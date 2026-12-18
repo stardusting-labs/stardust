@@ -1098,7 +1098,7 @@ mod tests {
         );
         assert_ne!(bad_host, text);
         assert!(parse_config(&bad_host).is_err());
-        let extra = text.replace("\"version\": 1", "\"version\": 1, \"note\": \"x\"");
+        let extra = text.replace("\"version\": 2", "\"version\": 2, \"note\": \"x\"");
         assert!(parse_config(&extra).is_err());
 
         config

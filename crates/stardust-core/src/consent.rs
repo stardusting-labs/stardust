@@ -10,7 +10,7 @@ use crate::sink::PAGERDUTY_DEFAULT_HOST;
 use serde::{Deserialize, Serialize};
 
 /// Raise this when the wording changes in a way people should see again.
-pub const CONSENT_VERSION: u32 = 1;
+pub const CONSENT_VERSION: u32 = 2;
 
 /// A recorded yes: which host, and which version of the wording.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,14 +58,14 @@ pub fn what_is_sent(kind: IntegrationKind) -> Option<&'static str> {
         IntegrationKind::SlackIncoming
         | IntegrationKind::TeamsIncoming
         | IntegrationKind::DiscordWebhook => {
-            Some("Alert title, severity, time, and HelloOrbit link. Nothing else.")
+            Some("It sends the alert title, severity, time and a HelloOrbit link. Nothing else.")
         }
         IntegrationKind::PagerDuty => Some(
-            "Alert title, severity, time, HelloOrbit link, alert ID, and HelloOrbit host. \
+            "It sends the alert title, severity, time, a HelloOrbit link, alert ID, and HelloOrbit host. \
              Your routing key goes with each post so PagerDuty accepts it. Nothing else.",
         ),
         IntegrationKind::GenericJson => Some(
-            "Alert title, severity, alert and check times, HelloOrbit link, alert ID, event ID, \
+            "It sends the alert title, severity, alert and check times, a HelloOrbit link, alert ID, event ID, \
              placeholder tenant and workspace IDs, and check interval. Each post is signed \
              with your signing secret, which is not sent. Nothing else.",
         ),
@@ -170,7 +170,7 @@ mod tests {
             let text = what_is_sent(kind).unwrap();
             assert_eq!(
                 text,
-                "Alert title, severity, time, and HelloOrbit link. Nothing else."
+                "It sends the alert title, severity, time and a HelloOrbit link. Nothing else."
             );
         }
         let pager = what_is_sent(IntegrationKind::PagerDuty).unwrap();

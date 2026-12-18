@@ -811,7 +811,20 @@ impl SettingsModel {
         }
         match lines.get(at + 1) {
             Some(next) if next.kind == LineKind::Info => {
-                format!("{settings} - {focused} - {}", next.text.trim())
+                let mut label = format!("{settings} - {focused} - {}", next.text.trim());
+                let failed_test = match lines.get(at).map(|line| line.kind) {
+                    Some(LineKind::Panel(PanelRow::Toggle(index))) => view
+                        .panel
+                        .as_ref()
+                        .and_then(|panel| panel.entries.get(index))
+                        .is_some_and(|entry| entry.status == tr(language, Msg::TestFailed)),
+                    _ => false,
+                };
+                if failed_test {
+                    label.push_str(" - ");
+                    label.push_str(tr(language, Msg::TestFailedDetail));
+                }
+                label
             }
             _ => format!("{settings} - {focused}"),
         }
@@ -947,6 +960,7 @@ fn panel_lines(panel: &PanelView, page: usize, focus: usize, language: Language)
     if panel.entries.is_empty() {
         lines.push(plain(LineKind::Info, tr(language, Msg::PanelEmpty)));
         lines.push(plain(LineKind::Info, tr(language, Msg::PanelAddHint)));
+        lines.push(plain(LineKind::Info, tr(language, Msg::PanelAddCommand)));
     } else if waiting {
         lines.push(plain(LineKind::Info, tr(language, Msg::PanelWaiting)));
     } else if unsaved {
@@ -1001,8 +1015,12 @@ fn panel_lines(panel: &PanelView, page: usize, focus: usize, language: Language)
 
 /// The host name as consent-page lines, or `None` when it is too long to fit.
 fn consent_host_lines(entry: &PanelEntry) -> Option<Vec<String>> {
-    let lines = wrap(entry.host.as_deref()?, SETTINGS_COLUMNS);
-    (lines.len() <= CONSENT_HOST_LINES).then_some(lines)
+    let host = entry.host.as_deref()?;
+    let lines = wrap(host, SETTINGS_COLUMNS);
+    let first_sentence = format!("{} {host}.", tr(Language::English, Msg::ConsentGoesTo));
+    let sentence_lines = wrap(&first_sentence, SETTINGS_COLUMNS);
+    (lines.len() <= CONSENT_HOST_LINES && sentence_lines.len() <= CONSENT_HOST_LINES)
+        .then_some(lines)
 }
 
 fn consent_lines(
@@ -1023,10 +1041,11 @@ fn consent_lines(
         )),
     )];
     let host_lines = consent_host_lines(shown);
-    if let Some(host_lines) = &host_lines {
-        lines.push(plain(LineKind::Info, tr(language, Msg::ConsentGoesTo)));
-        for line in host_lines {
-            lines.push(plain(LineKind::Info, line.as_str()));
+    if host_lines.is_some() {
+        let host = shown.host.as_deref().unwrap_or("");
+        let goes_to = format!("{} {host}.", tr(language, Msg::ConsentGoesTo));
+        for line in wrap(&goes_to, SETTINGS_COLUMNS) {
+            lines.push(plain(LineKind::Info, line));
         }
         for line in wrap(what_is_sent(shown.kind).unwrap_or(""), SETTINGS_COLUMNS) {
             lines.push(plain(LineKind::Info, line));
@@ -1590,11 +1609,13 @@ mod tests {
             let found = lines(&model, &on);
             assert_eq!(found[0].text, "Send alerts to Slack (ops)?");
             let text: Vec<&str> = found.iter().map(|line| line.text.as_str()).collect();
-            assert!(text.contains(&"Each alert goes to:"), "{text:?}");
-            assert!(text.contains(&"hooks.slack.com"), "{text:?}");
+            assert!(
+                text.contains(&"Each alert goes to hooks.slack.com."),
+                "{text:?}"
+            );
             assert!(
                 text.iter()
-                    .any(|line| line.contains("Alert title, severity")),
+                    .any(|line| line.contains("It sends the alert title, severity")),
                 "{text:?}"
             );
             assert!(focused_text(&model, &on).contains("Cancel"));
@@ -1834,9 +1855,10 @@ mod tests {
             let empty = shown(&[], &DeliveryBoard::default());
             let found = lines(&open(&empty), &empty);
             assert_eq!(found[1].text, "No destinations yet");
-            assert!(found[2].text.contains("stardust integration add slack ops"));
-            assert!(!found[2].text.contains("KIND"));
-            assert!(!found[2].text.contains("ID"));
+            assert_eq!(found[2].text, "To add Slack, run:");
+            assert!(found[3].text.contains("stardust integration add slack ops"));
+            assert!(!found[3].text.contains("KIND"));
+            assert!(!found[3].text.contains("ID"));
             assert_fits(&found);
         }
 
@@ -1914,7 +1936,9 @@ mod tests {
 
         #[test]
         fn the_longest_consent_page_fits_and_a_longer_host_goes_to_the_command_line() {
-            let fits = "h".repeat(SETTINGS_COLUMNS * 4 - 8);
+            // The first sentence puts the words "Each alert goes to" on a line
+            // before a long unbroken host, so three host lines fit after it.
+            let fits = "h".repeat(SETTINGS_COLUMNS * 3 - ".example".len() - 1);
             for kind in [
                 IntegrationKind::GenericJson,
                 IntegrationKind::PagerDuty,

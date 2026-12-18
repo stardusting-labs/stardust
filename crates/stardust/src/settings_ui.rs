@@ -23,6 +23,7 @@ const ACCOUNT_H: f32 = 72.0;
 const ACCOUNT_SIGNED_OUT_H: f32 = 136.0;
 const ROW_H: f32 = 48.0;
 const PANEL_ROW_H: f32 = 60.0;
+const PANEL_EMPTY_EXTRA_H: f32 = 20.0;
 const PANEL_ROW_Y: f32 = 52.0;
 const NEXT_PAGE_H: f32 = 40.0;
 const NOTE_LINES: f32 = 2.0;
@@ -30,7 +31,7 @@ const NOTE_TOP: f32 = 17.0;
 const NOTE_LINE_H: f32 = 20.0;
 const BOTTOM_PAD: f32 = 24.0;
 pub(crate) const PRIVACY_NOTE: &str =
-    "Each alert sends its title, severity, time, a HelloOrbit link, and destination-specific delivery data.";
+    "Each alert sends only what its consent page lists. Nothing else.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
@@ -208,7 +209,13 @@ fn panel_has_next(lines: &[Line]) -> bool {
 }
 
 fn panel_height(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
-    let entries = panel_entry_count(lines).max(1) as f32;
+    let entry_count = panel_entry_count(lines);
+    let entries = entry_count.max(1) as f32;
+    let empty_extra = if entry_count == 0 {
+        PANEL_EMPTY_EXTRA_H
+    } else {
+        0.0
+    };
     let next = if panel_has_next(lines) {
         NEXT_PAGE_H
     } else {
@@ -218,6 +225,7 @@ fn panel_height(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
     TITLE_HEIGHT
         + 12.0
         + entries * PANEL_ROW_H
+        + empty_extra
         + next
         + NOTE_TOP
         + note_lines * NOTE_LINE_H
@@ -853,7 +861,15 @@ fn paint_panel(
             let text = canvas.fit_text(fonts, &line.text, muted_style(theme), CONTENT_W);
             canvas.text(fonts, &text, PAD, y + 32.0, muted_style(theme));
         }
-        y += PANEL_ROW_H;
+        if let Some(line) = info.get(2) {
+            let style = TextStyle {
+                mono: true,
+                ..muted_style(theme)
+            };
+            let text = canvas.fit_text(fonts, &line.text, style, CONTENT_W);
+            canvas.text(fonts, &text, PAD, y + 54.0, style);
+        }
+        y += PANEL_ROW_H + PANEL_EMPTY_EXTRA_H;
         canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
     }
     for (index, line) in lines.iter().enumerate() {
@@ -866,12 +882,28 @@ fn paint_panel(
                 let label = format!("{}, #{}", entry.kind.label(), entry.id);
                 let label = canvas.fit_text(fonts, &label, label_style(theme), 220.0);
                 canvas.text(fonts, &label, PAD, y + 10.0, label_style(theme));
-                let status = errors.integration_error(&entry.id).map_or_else(
-                    || entry.status.clone(),
-                    |error| error.text(language).to_string(),
-                );
-                let status = canvas.fit_text(fonts, &status, muted_style(theme), 220.0);
-                canvas.text(fonts, &status, PAD, y + 32.0, muted_style(theme));
+                let status_error = errors.integration_error(&entry.id);
+                if status_error.is_none() && entry.status == tr(language, Msg::TestFailed) {
+                    let heading_style = TextStyle::new(12.0, theme.heading).weight(600);
+                    let heading =
+                        canvas.fit_text(fonts, tr(language, Msg::TestFailed), heading_style, 220.0);
+                    canvas.text(fonts, &heading, PAD, y + 30.0, heading_style);
+                    let detail_style = TextStyle::new(11.0, theme.text);
+                    let detail = canvas.fit_text(
+                        fonts,
+                        tr(language, Msg::TestFailedDetail),
+                        detail_style,
+                        220.0,
+                    );
+                    canvas.text(fonts, &detail, PAD, y + 45.0, detail_style);
+                } else {
+                    let status = status_error.map_or_else(
+                        || entry.status.clone(),
+                        |error| error.text(language).to_string(),
+                    );
+                    let status = canvas.fit_text(fonts, &status, muted_style(theme), 220.0);
+                    canvas.text(fonts, &status, PAD, y + 32.0, muted_style(theme));
+                }
                 let track = Rect::new(351.0, y + 19.0, 38.0, 22.0);
                 canvas.switch(track, entry.on, false);
                 if line.show_focus {
@@ -1034,8 +1066,8 @@ mod tests {
         layout_settings, layout_settings_with_fonts, logical_height_with_fonts, paint_settings,
         SettingsErrors, TargetKind, LOGICAL_HEIGHT, LOGICAL_WIDTH,
     };
-    use crate::ui::{contrast_ratio, Fonts, DARK, LIGHT};
-    use stardust_core::i18n::Language;
+    use crate::ui::{contrast_ratio, Fonts, TextStyle, DARK, LIGHT};
+    use stardust_core::i18n::{tr, Language, Msg};
     use stardust_core::integrations::IntegrationKind;
     use stardust_core::pet::{PetScale, PetSkin};
     use stardust_core::settings::{
@@ -1205,8 +1237,7 @@ mod tests {
             .unwrap();
         assert_eq!((test.rect.y, test.rect.h), (66.0, 32.0));
         assert!(super::PRIVACY_NOTE.ends_with('.'));
-        assert!(super::PRIVACY_NOTE.contains("severity"));
-        assert!(super::PRIVACY_NOTE.contains("delivery data"));
+        assert!(super::PRIVACY_NOTE.contains("consent page"));
         assert_eq!(super::note_line_count(Some(&fonts)), 2.0);
 
         let mut pixels = vec![0; (413 * height as u32) as usize];
@@ -1235,7 +1266,7 @@ mod tests {
         model.open_panel();
         let lines = model.lines(&view, Language::English);
         let height = logical_height_with_fonts(&lines, &fonts);
-        assert_eq!(height, 193.0);
+        assert_eq!(height, 213.0);
         let _plain_layout =
             layout_settings_with_fonts(&lines, LOGICAL_WIDTH, height, Language::English, &fonts);
         assert!(!lines
@@ -1247,14 +1278,12 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             empty_info.len(),
-            2,
-            "the empty state has its heading and hint"
+            3,
+            "the empty state has its heading, hint, and command"
         );
         assert_eq!(empty_info[0].text, "No destinations yet");
-        assert_eq!(
-            empty_info[1].text,
-            "To add Slack, run stardust integration add slack ops"
-        );
+        assert_eq!(empty_info[1].text, "To add Slack, run:");
+        assert_eq!(empty_info[2].text, "stardust integration add slack ops");
         let mut empty_pixels = vec![0; (413 * height as u32) as usize];
         paint_settings(
             &mut empty_pixels,
@@ -1378,6 +1407,18 @@ mod tests {
             failed_pixels, sent_pixels,
             "the failed-test status is drawn in the same row"
         );
+        let mut pixel = [0u32; 1];
+        let canvas = super::Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
+        for (text, size) in [
+            (tr(Language::English, Msg::TestFailed), 12.0),
+            (tr(Language::English, Msg::TestFailedDetail), 11.0),
+        ] {
+            let style = TextStyle::new(size, LIGHT.text);
+            assert!(
+                canvas.text_width(&fonts, text, style) <= 220.0,
+                "the full next step fits without an ellipsis: {text}"
+            );
+        }
     }
 
     #[test]
@@ -1460,9 +1501,9 @@ mod tests {
         let note = super::PRIVACY_NOTE;
         assert_eq!(
             note,
-            "Each alert sends its title, severity, time, a HelloOrbit link, and destination-specific delivery data."
+            "Each alert sends only what its consent page lists. Nothing else."
         );
-        assert_eq!(note.matches('.').count(), 1);
+        assert_eq!(note.matches('.').count(), 2);
     }
 }
 #[cfg(test)]
