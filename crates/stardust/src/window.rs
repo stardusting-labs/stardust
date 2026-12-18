@@ -437,16 +437,16 @@ impl PopupApp {
         let model = SettingsModel::new(first_run);
         let view = self.settings_view();
         let language = self.language();
-        let scale = self.session.live.scale_factor() as f32;
         let lines = model.lines(&view, language);
         let logical_height = settings_ui::logical_height_with_fonts(&lines, &self.fonts);
-        let (width, height) = settings_ui::physical_size_for(scale, logical_height);
         let monitor = self.monitors.first().copied().unwrap_or(ScreenRect {
             x: 0,
             y: 0,
             width: 1280,
             height: 800,
         });
+        let scale = monitor_scale(event_loop, monitor);
+        let (width, height) = settings_ui::physical_size_for(scale, logical_height);
         let origin = centered(monitor, width, height);
         let attributes = Window::default_attributes()
             .with_title(model.focus_label(&view, language))
@@ -457,7 +457,17 @@ impl PopupApp {
             .with_position(PhysicalPosition::new(origin.x, origin.y))
             .with_inner_size(PhysicalSize::new(width, height));
         match self.surface_for(event_loop, attributes) {
-            Ok(surface) => {
+            Ok(mut surface) => {
+                let scale = window_scale(surface.window());
+                let (width, height) = settings_ui::physical_size_for(scale, logical_height);
+                let origin = centered(monitor, width, height);
+                let _ = surface
+                    .window()
+                    .request_inner_size(PhysicalSize::new(width, height));
+                surface
+                    .window()
+                    .set_outer_position(PhysicalPosition::new(origin.x, origin.y));
+                let _ = resize_surface(&mut surface);
                 surface.window().request_redraw();
                 self.settings = Some(SettingsWindow {
                     surface,
@@ -565,7 +575,7 @@ impl PopupApp {
         let view = self.settings_view();
         let language = self.language();
         let lines = settings.model.lines(&view, language);
-        let scale = self.session.live.scale_factor() as f32;
+        let scale = window_scale(settings.surface.window());
         let logical_height = settings_ui::logical_height_with_fonts(&lines, &self.fonts);
         let (width, height) = settings_ui::physical_size_for(scale, logical_height);
         let current = settings.surface.window().inner_size();
@@ -585,10 +595,10 @@ impl PopupApp {
     fn paint_settings(&mut self) {
         let view = self.settings_view();
         let language = self.language();
-        let scale = self.session.live.scale_factor() as f32;
         let Some(settings) = self.settings.as_mut() else {
             return;
         };
+        let scale = window_scale(settings.surface.window());
         if resize_surface(&mut settings.surface).is_err() {
             return;
         }
@@ -923,16 +933,16 @@ impl PopupApp {
             SignInStart::KeychainUnreadable => SignInModel::keychain_unreadable(host, now),
             SignInStart::KeychainUnavailable => SignInModel::keychain_unavailable(host, now),
         };
-        let scale = self.session.live.scale_factor() as f32;
         let lines = model.lines(now, self.language());
         let logical_height = sign_in_ui::logical_height_for_lines(&lines, &self.fonts);
-        let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
         let monitor = self.monitors.first().copied().unwrap_or(ScreenRect {
             x: 0,
             y: 0,
             width: 1280,
             height: 800,
         });
+        let scale = monitor_scale(event_loop, monitor);
+        let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
         let origin = centered(monitor, width, height);
         let title = model.title(self.language());
         let attributes = Window::default_attributes()
@@ -944,7 +954,17 @@ impl PopupApp {
             .with_position(PhysicalPosition::new(origin.x, origin.y))
             .with_inner_size(PhysicalSize::new(width, height));
         match self.surface_for(event_loop, attributes) {
-            Ok(surface) => {
+            Ok(mut surface) => {
+                let scale = window_scale(surface.window());
+                let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
+                let origin = centered(monitor, width, height);
+                let _ = surface
+                    .window()
+                    .request_inner_size(PhysicalSize::new(width, height));
+                surface
+                    .window()
+                    .set_outer_position(PhysicalPosition::new(origin.x, origin.y));
+                let _ = resize_surface(&mut surface);
                 surface.window().request_redraw();
                 let attempt = if start != SignInStart::Normal {
                     self.session
@@ -1035,7 +1055,7 @@ impl PopupApp {
         }
         let lines = window.model.lines(now, language);
         let logical_height = sign_in_ui::logical_height_for_lines(&lines, &self.fonts);
-        let scale = window.surface.window().scale_factor() as f32;
+        let scale = window_scale(window.surface.window());
         let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
         let current = window.surface.window().inner_size();
         if current.width != width || current.height != height {
@@ -1056,7 +1076,7 @@ impl PopupApp {
         if resize_surface(&mut window.surface).is_err() {
             return;
         }
-        let scale = window.surface.window().scale_factor() as f32;
+        let scale = window_scale(window.surface.window());
         let theme = match window.surface.window().theme() {
             Some(winit::window::Theme::Dark) => DARK,
             _ => LIGHT,
@@ -1752,10 +1772,12 @@ impl ApplicationHandler<Wake> for PopupApp {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(window) = self.sign_in_window.as_mut() {
-                        let scale = window.surface.window().scale_factor();
-                        window.cursor_x = (position.x / scale) as f32;
-                        window.cursor_y = (position.y / scale) as f32;
+                        let scale = window_scale(window.surface.window());
+                        (window.cursor_x, window.cursor_y) = logical_cursor(position, scale);
                     }
+                }
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    self.redraw_sign_in_window();
                 }
                 WindowEvent::MouseInput {
                     state: ElementState::Pressed,
@@ -1786,10 +1808,12 @@ impl ApplicationHandler<Wake> for PopupApp {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(settings) = self.settings.as_mut() {
-                        let scale = settings.surface.window().scale_factor();
-                        settings.cursor_x = (position.x / scale) as f32;
-                        settings.cursor_y = (position.y / scale) as f32;
+                        let scale = window_scale(settings.surface.window());
+                        (settings.cursor_x, settings.cursor_y) = logical_cursor(position, scale);
                     }
+                }
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    self.redraw_settings();
                 }
                 WindowEvent::MouseInput {
                     state: ElementState::Pressed,
@@ -1937,6 +1961,44 @@ impl ApplicationHandler<Wake> for PopupApp {
         let wake_at = sign_in_wake.map_or(wake_at, |at| at.min(wake_at));
         event_loop.set_control_flow(ControlFlow::WaitUntil(wake_at));
     }
+}
+
+/// A usable window scale. Windows and macOS can report a fractional value.
+fn usable_scale(scale: f64) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale as f32
+    } else {
+        1.0
+    }
+}
+
+fn window_scale(window: &Window) -> f32 {
+    usable_scale(window.scale_factor())
+}
+
+/// Pick the scale of the monitor the new window asks for. The window's own
+/// scale is authoritative as soon as winit has created it.
+fn monitor_scale(event_loop: &ActiveEventLoop, monitor: ScreenRect) -> f32 {
+    event_loop
+        .available_monitors()
+        .find(|candidate| {
+            let position = candidate.position();
+            let size = candidate.size();
+            ScreenRect {
+                x: position.x,
+                y: position.y,
+                width: size.width,
+                height: size.height,
+            } == monitor
+        })
+        .map(|found| usable_scale(found.scale_factor()))
+        .unwrap_or(1.0)
+}
+
+/// CursorMoved is physical. The layout and hit targets are logical.
+fn logical_cursor(position: PhysicalPosition<f64>, scale: f32) -> (f32, f32) {
+    let scale = usable_scale(scale as f64) as f64;
+    ((position.x / scale) as f32, (position.y / scale) as f32)
 }
 
 /// The HelloOrbit host, without a scheme.
@@ -2111,7 +2173,7 @@ fn centered(monitor: ScreenRect, width: u32, height: u32) -> ScreenPoint {
 
 #[cfg(test)]
 mod tests {
-    use super::{centered, save_config_change, sign_in_stage_for, PopupApp};
+    use super::{centered, logical_cursor, save_config_change, sign_in_stage_for, PopupApp};
     use crate::live::LivePet;
     use crate::ui::{Theme, DARK, LIGHT};
     use stardust_core::connect::{FlowPhase, IssuedCode};
@@ -2122,6 +2184,7 @@ mod tests {
     use stardust_core::settings::SignInStage;
     use stardust_core::signin_window::{SignInEnd, SignInLineKind, SignInModel, SignInRow};
     use std::time::{Duration, Instant};
+    use winit::dpi::PhysicalPosition;
 
     fn issued() -> IssuedCode {
         IssuedCode {
@@ -2589,6 +2652,31 @@ mod tests {
             Some(first.line)
         );
         assert_eq!(layout.hit(-1.0, -1.0), None);
+
+        // The largest monitor scale can belong to another window. Pointer
+        // mapping must follow this window's own scale at every common value.
+        let center_x = first.rect.x + first.rect.w / 2.0;
+        let center_y = first.rect.y + first.rect.h / 2.0;
+        for scale in [1.0, 1.5, 2.0] {
+            let monitor_max = if scale == 2.0 { 1.0 } else { 2.0 };
+            let (x, y) = logical_cursor(
+                PhysicalPosition::new(
+                    f64::from(center_x) * f64::from(scale),
+                    f64::from(center_y) * f64::from(scale),
+                ),
+                scale,
+            );
+            let (other_x, other_y) = logical_cursor(
+                PhysicalPosition::new(
+                    f64::from(center_x) * f64::from(scale),
+                    f64::from(center_y) * f64::from(scale),
+                ),
+                monitor_max,
+            );
+            assert_eq!((x, y), (center_x, center_y));
+            assert_ne!((other_x, other_y), (center_x, center_y));
+            assert_eq!(layout.hit(x, y), Some(first.line));
+        }
     }
 
     #[test]
