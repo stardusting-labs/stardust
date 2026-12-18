@@ -58,7 +58,8 @@ account device routes:
 - `POST https://helloorbit.app/api/pqc/v1/account/device/code`
 - `POST https://helloorbit.app/api/pqc/v1/account/device/token`
 
-Both requests use a JSON body. The device request sends `{}`. The token
+It prints the verification link and opens it in your browser. If the browser
+does not open, use the printed link. Both requests use a JSON body. The device request sends `{}`. The token
 request sends only `grant_type` and `device_code`.
 `HELLOORBIT_OAUTH_DEVICE_URL` and `HELLOORBIT_OAUTH_TOKEN_URL` can override
 these routes for a deployment you control. Availability depends on that
