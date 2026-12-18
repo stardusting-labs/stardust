@@ -22,6 +22,10 @@ const MAIN_ROW_H: f32 = 46.0;
 const ACCOUNT_GAP: f32 = 12.0;
 const ROW_CONTENT_PAD: f32 = 12.0;
 const PANEL_Y: f32 = 108.0;
+const PANEL_STATUS_Y: f32 = 42.0;
+const PANEL_HOST_Y: f32 = 58.0;
+const PANEL_STATUS_SIZE: f32 = 13.0;
+const PANEL_HOST_SIZE: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
@@ -670,23 +674,40 @@ fn paint_panel(
                 canvas.text(fonts, &fitted, target.rect.x, label_y, style);
                 canvas.switch(switch, entry.on, line.focused);
                 if let Some(error) = errors.integration_error(&entry.id) {
-                    let style = TextStyle::new(13.0, theme.text);
+                    let style = TextStyle::new(PANEL_STATUS_SIZE, theme.text);
                     let room = target.rect.w - 132.0;
                     let text = canvas.fit_text(fonts, error.text(language), style, room);
-                    canvas.text(fonts, &text, target.rect.x, target.rect.y + 45.0, style);
-                } else if let Some(status) = lines
-                    .get(index + 1)
-                    .filter(|line| line.kind == LineKind::Info)
-                {
-                    let status_style = muted_style(theme);
-                    let room = target.rect.w - 132.0;
-                    let text = canvas.fit_text(fonts, clean(&status.text), status_style, room);
                     canvas.text(
                         fonts,
                         &text,
                         target.rect.x,
-                        target.rect.y + 45.0,
+                        target.rect.y + PANEL_STATUS_Y,
+                        style,
+                    );
+                } else {
+                    let status_style = TextStyle::new(PANEL_STATUS_SIZE, theme.muted);
+                    let room = target.rect.w - 132.0;
+                    let text = canvas.fit_text(fonts, &entry.status, status_style, room);
+                    canvas.text(
+                        fonts,
+                        &text,
+                        target.rect.x,
+                        target.rect.y + PANEL_STATUS_Y,
                         status_style,
+                    );
+                }
+                if let Some(host) = &entry.host {
+                    // The destination stays visible on its own line, even when
+                    // the result above it changes.
+                    let host_style = TextStyle::new(PANEL_HOST_SIZE, theme.muted);
+                    let room = target.rect.w - 132.0;
+                    let text = canvas.fit_text(fonts, host, host_style, room);
+                    canvas.text(
+                        fonts,
+                        &text,
+                        target.rect.x,
+                        target.rect.y + PANEL_HOST_Y,
+                        host_style,
                     );
                 }
             }
@@ -841,7 +862,7 @@ mod tests {
         layout_settings, layout_settings_with_fonts, logical_height_with_fonts, paint_settings,
         SettingsErrors, LOGICAL_HEIGHT, LOGICAL_WIDTH, MIN_LOGICAL_HEIGHT,
     };
-    use crate::ui::{Fonts, DARK, LIGHT};
+    use crate::ui::{Canvas, Fonts, TextStyle, DARK, LIGHT};
     use stardust_core::i18n::Language;
     use stardust_core::integrations::IntegrationKind;
     use stardust_core::pet::{PetScale, PetSkin};
@@ -878,7 +899,7 @@ mod tests {
                         kind: IntegrationKind::PagerDuty,
                         on: false,
                         host: Some("events.pagerduty.com".to_string()),
-                        status: "No delivery yet".to_string(),
+                        status: "No test sent yet.".to_string(),
                         needs_consent: false,
                         waiting_for_consent: false,
                     },
@@ -896,7 +917,7 @@ mod tests {
                         kind: IntegrationKind::GenericJson,
                         on: false,
                         host: Some("example.com".to_string()),
-                        status: "No delivery yet".to_string(),
+                        status: "No test sent yet.".to_string(),
                         needs_consent: false,
                         waiting_for_consent: false,
                     },
@@ -987,6 +1008,20 @@ mod tests {
             assert!(target.rect.w >= 32.0 && target.rect.h >= 32.0, "{kind:?}");
         }
         assert_eq!(layout.primary_count(), 1);
+    }
+
+    #[test]
+    fn panel_status_and_host_lines_fit_before_the_next_integration() {
+        let fonts = Fonts::new();
+        let mut pixel = [0u32; 1];
+        let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
+        let status = canvas.line_height(
+            &fonts,
+            TextStyle::new(super::PANEL_STATUS_SIZE, LIGHT.muted),
+        );
+        let host = canvas.line_height(&fonts, TextStyle::new(super::PANEL_HOST_SIZE, LIGHT.muted));
+        assert!(super::PANEL_STATUS_Y + status <= super::PANEL_HOST_Y);
+        assert!(super::PANEL_HOST_Y + host <= 76.0);
     }
 
     #[test]

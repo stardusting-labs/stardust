@@ -306,7 +306,7 @@ fn english(msg: Msg) -> &'static str {
         Msg::ConsentHostTooLong => "This host name is too long to show here. Use:",
         Msg::StatusNoAlertDelivery => "No alert delivery",
         Msg::StatusNoDestination => "No destination saved",
-        Msg::StatusNoDeliveryYet => "No delivery yet",
+        Msg::StatusNoDeliveryYet => "No test sent yet.",
         Msg::OutcomeDelivered => "Delivered",
         Msg::OutcomeRetryPending => "Retry pending",
         Msg::OutcomeConnectionOrTimeout => "Connection failed",
@@ -341,12 +341,12 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInDenied => "HelloOrbit denied this sign-in",
         Msg::SignInExpired => "This code expired",
         Msg::SignInOffline => "Cannot reach HelloOrbit",
-        Msg::SignInUnavailable => "Sign-in is not available on this server",
+        Msg::SignInUnavailable => "Sign-in is not available right now.",
         Msg::SignInKeychainFailed => {
-            "HelloOrbit approved, but the system keychain did not save the sign-in"
+            "Stardust could not save your sign-in on this computer. Try again."
         }
         Msg::SignInKeychainUnreadable => {
-            "Stardust could not read the system keychain. Unlock it and try again"
+            "Stardust could not read your sign-in on this computer. Try again."
         }
         Msg::SignInRowOpen => "Open HelloOrbit in browser",
         Msg::SignInRowCopy => "Copy code",
@@ -395,5 +395,25 @@ mod tests {
         }
         assert_eq!(every(Language::English, "30 min"), "Every 30 min");
         assert_eq!(super::interval_label(Language::English, 1), "1 minute");
+    }
+
+    #[test]
+    fn the_plain_sign_in_and_integration_status_wording_is_used() {
+        assert_eq!(
+            super::tr(Language::English, super::Msg::SignInKeychainFailed),
+            "Stardust could not save your sign-in on this computer. Try again."
+        );
+        assert_eq!(
+            super::tr(Language::English, super::Msg::SignInKeychainUnreadable),
+            "Stardust could not read your sign-in on this computer. Try again."
+        );
+        assert_eq!(
+            super::tr(Language::English, super::Msg::SignInUnavailable),
+            "Sign-in is not available right now."
+        );
+        assert_eq!(
+            super::tr(Language::English, super::Msg::StatusNoDeliveryYet),
+            "No test sent yet."
+        );
     }
 }

@@ -1010,12 +1010,12 @@ mod tests {
             ),
             (
                 SignInEnd::Unavailable,
-                "Sign-in is not available on this server",
+                "Sign-in is not available right now.",
                 SignInRow::TryAgain,
             ),
             (
                 SignInEnd::KeychainFailed,
-                "HelloOrbit approved, but the system keychain did not save the sign-in",
+                "Stardust could not save your sign-in on this computer. Try again.",
                 SignInRow::TryAgain,
             ),
         ];
@@ -1373,7 +1373,7 @@ mod tests {
             assert_eq!(wrapped.join(""), address);
             assert!(wrapped.iter().all(|line| line.len() <= COLUMNS));
         }
-        let text = "HelloOrbit approved, but the system keychain did not save the sign-in";
+        let text = "Stardust could not save your sign-in on this computer. Try again.";
         let wrapped = wrap_words(text, COLUMNS);
         assert_eq!(wrapped.join(" "), text);
         assert!(wrapped.iter().all(|line| line.len() <= COLUMNS));
