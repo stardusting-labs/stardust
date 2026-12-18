@@ -1109,7 +1109,7 @@ mod tests {
         let lines = model.lines(after, ENGLISH);
         assert!(lines.iter().all(|line| !line.focused));
         assert!(
-            lines.iter().any(|line| line.text == "Esc cancels"),
+            lines.iter().any(|line| line.text == "Esc cancels."),
             "the hint names the key that works"
         );
         let cancel_line = lines

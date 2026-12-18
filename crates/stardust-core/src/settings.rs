@@ -12,6 +12,7 @@
 //! shows what it sends and asks. Neither page shows a URL or a secret: the
 //! view holds host names only.
 
+use crate::api::DEFAULT_SERVER_BASE;
 use crate::consent::{destination_host, has_valid_consent, what_is_sent, wrap};
 use crate::delivery::DeliveryBoard;
 use crate::i18n::{interval_label, tr, Language, Msg};
@@ -587,11 +588,9 @@ impl SettingsModel {
             (SignInStage::Unavailable, _) => tr(language, Msg::SignInUnavailable).to_string(),
             (SignInStage::Expired, _) => tr(language, Msg::SignInExpired).to_string(),
             (SignInStage::Failed, _) => tr(language, Msg::SignInFailed).to_string(),
-            (SignInStage::Idle, true) => {
-                format!("{} - {}", tr(language, Msg::SignedIn), view.server_host)
-            }
+            (SignInStage::Idle, true) => account_status(language, Msg::SignedIn, &view.server_host),
             (SignInStage::Idle, false) => {
-                format!("{} - {}", tr(language, Msg::NotSignedIn), view.server_host)
+                account_status(language, Msg::NotSignedIn, &view.server_host)
             }
         };
         lines.push(Line {
@@ -805,7 +804,11 @@ fn consent_lines(
     };
     let mut lines = vec![plain(
         LineKind::Title,
-        clip_line(format!("Turn on {}?", shown.id)),
+        clip_line(format!(
+            "Send alerts to {} ({})?",
+            shown.kind.label(),
+            shown.id
+        )),
     )];
     let host_lines = consent_host_lines(shown);
     if let Some(host_lines) = &host_lines {
@@ -835,6 +838,18 @@ fn consent_lines(
     ));
     lines.push(plain(LineKind::Hint, tr(language, Msg::PanelHint)));
     lines
+}
+
+fn account_status(language: Language, state: Msg, server_host: &str) -> String {
+    let state = tr(language, state);
+    let default_host = DEFAULT_SERVER_BASE
+        .strip_prefix("https://")
+        .unwrap_or(DEFAULT_SERVER_BASE);
+    if server_host == default_host {
+        state.to_string()
+    } else {
+        format!("{state} - {server_host}")
+    }
 }
 
 fn on_off(language: Language, value: bool) -> &'static str {
@@ -970,6 +985,30 @@ mod tests {
             server_host: "helloorbit.app".to_string(),
             panel: None,
         }
+    }
+
+    #[test]
+    fn account_status_names_only_a_server_that_is_not_the_default() {
+        let mut view = view();
+        let model = SettingsModel::new(false);
+        let status = model.lines(&view, Language::English);
+        assert!(status.iter().any(|line| line.text == "Not signed in"));
+
+        view.server_host = "eu.helloorbit.app".to_string();
+        let status = model.lines(&view, Language::English);
+        assert!(status
+            .iter()
+            .any(|line| line.text == "Not signed in - eu.helloorbit.app"));
+
+        view.signed_in = true;
+        let status = model.lines(&view, Language::English);
+        assert!(status
+            .iter()
+            .any(|line| line.text == "Signed in - eu.helloorbit.app"));
+
+        view.server_host = "helloorbit.app".to_string();
+        let status = model.lines(&view, Language::English);
+        assert!(status.iter().any(|line| line.text == "Signed in"));
     }
 
     #[test]
@@ -1291,7 +1330,7 @@ mod tests {
             let mut model = open(&on);
             assert_eq!(model.handle_key(Key::Activate, &on), SettingsAction::Moved);
             let found = lines(&model, &on);
-            assert_eq!(found[0].text, "Turn on ops?");
+            assert_eq!(found[0].text, "Send alerts to Slack (ops)?");
             let text: Vec<&str> = found.iter().map(|line| line.text.as_str()).collect();
             assert!(text.contains(&"Each alert goes to:"), "{text:?}");
             assert!(text.contains(&"hooks.slack.com"), "{text:?}");
@@ -1476,7 +1515,7 @@ mod tests {
                 SettingsAction::Moved,
                 "a test asks first too"
             );
-            assert_eq!(lines(&model, &view)[0].text, "Turn on ops?");
+            assert_eq!(lines(&model, &view)[0].text, "Send alerts to Slack (ops)?");
         }
 
         #[test]
