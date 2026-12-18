@@ -415,17 +415,39 @@ impl<'a> Canvas<'a> {
         debug_assert!(rect.w >= MIN_TARGET && rect.h >= MIN_TARGET);
         let (fill, text) = match kind {
             ButtonKind::Primary => (self.theme.primary, self.theme.primary_text),
-            ButtonKind::Secondary => (self.theme.surface, self.theme.text),
+            // Secondary is outline only, so it never competes with the one
+            // primary action in dark or light.
+            ButtonKind::Secondary => (self.theme.background, self.theme.text),
             ButtonKind::Quiet => (self.theme.background, self.theme.text),
         };
-        self.rounded(rect, 8.0, fill);
+        if !matches!(kind, ButtonKind::Quiet) {
+            self.rounded(rect, 8.0, fill);
+        }
         if matches!(kind, ButtonKind::Secondary) {
             self.stroke_round(rect, 8.0, 1.0, self.theme.border);
         }
         if focused {
             self.focus_ring(rect);
         }
-        self.centered_text(fonts, label, rect.inset(8.0), TextStyle::new(15.0, text));
+        let style = TextStyle::new(15.0, text);
+        if matches!(kind, ButtonKind::Quiet) {
+            self.underlined_text(fonts, label, rect.inset(8.0), style);
+        } else {
+            self.centered_text(fonts, label, rect.inset(8.0), style);
+        }
+    }
+
+    /// Quiet actions are text buttons: no box, with an underline so the action
+    /// is visible without looking like a second primary button.
+    fn underlined_text(&mut self, fonts: &Fonts, text: &str, rect: Rect, style: TextStyle) {
+        let text = self.fit_text(fonts, text, style, rect.w);
+        let width = self.text_width(fonts, &text, style);
+        let height = self.line_height(fonts, style);
+        let x = rect.x + (rect.w - width) / 2.0;
+        let y = rect.y + (rect.h - height) / 2.0;
+        self.text(fonts, &text, x, y, style);
+        let underline_y = y + height + 1.0;
+        self.stroke_segment((x, underline_y), (x + width, underline_y), 1.0, style.color);
     }
 
     pub fn switch(&mut self, rect: Rect, on: bool, focused: bool) {
@@ -585,6 +607,36 @@ mod tests {
         assert!(pixels.contains(&LIGHT.primary));
         assert!(pixels.contains(&LIGHT.surface));
         assert!(pixels.contains(&LIGHT.focus));
+    }
+
+    #[test]
+    fn quiet_buttons_are_underlined_text_without_a_filled_box() {
+        let fonts = Fonts::new();
+        let (width, height) = (240usize, 90usize);
+        let rect = Rect::new(20.0, 20.0, 180.0, 44.0);
+        let style = TextStyle::new(15.0, LIGHT.text);
+        let (line_h, text_w) = {
+            let mut pixel = [0u32; 1];
+            let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
+            (
+                canvas.line_height(&fonts, style),
+                canvas.text_width(&fonts, "Cancel", style),
+            )
+        };
+        let mut pixels = vec![LIGHT.background; width * height];
+        let mut canvas = Canvas::new(&mut pixels, width as u32, height as u32, 1.0, LIGHT);
+        canvas.clear();
+        canvas.button(&fonts, rect, "Cancel", ButtonKind::Quiet, false);
+        drop(canvas);
+        assert_eq!(pixels[22 * width + 22], LIGHT.background);
+        let text_x = rect.x + 8.0 + ((rect.w - 16.0) - text_w) / 2.0;
+        let text_y = rect.y + 8.0 + ((rect.h - 16.0) - line_h) / 2.0;
+        let underline_y = (text_y + line_h + 1.0).round() as usize;
+        let found = (text_x.floor() as usize..=(text_x + text_w).ceil() as usize).any(|x| {
+            (underline_y.saturating_sub(1)..=underline_y + 1)
+                .any(|y| pixels[y * width + x] == LIGHT.text)
+        });
+        assert!(found, "the quiet label has an underline");
     }
 
     #[test]

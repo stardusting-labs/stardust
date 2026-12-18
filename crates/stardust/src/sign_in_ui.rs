@@ -100,6 +100,10 @@ fn placements(lines: &[SignInLine], height: f32) -> Vec<Rect> {
     let mut rects = vec![Rect::new(0.0, 0.0, 0.0, 0.0); lines.len()];
     let mut y = FLOW_Y;
     for (index, line) in lines.iter().enumerate() {
+        let previous = index
+            .checked_sub(1)
+            .and_then(|previous| lines.get(previous))
+            .map(|previous| previous.kind);
         let rect = match line.kind {
             SignInLineKind::Title => Rect::new(PAD, TITLE_Y, LOGICAL_WIDTH - PAD * 2.0, TITLE_H),
             SignInLineKind::Info => {
@@ -128,24 +132,21 @@ fn placements(lines: &[SignInLine], height: f32) -> Vec<Rect> {
                 rect
             }
             SignInLineKind::Blank => {
-                let rect = Rect::new(PAD, y, LOGICAL_WIDTH - PAD * 2.0, BLANK_H);
-                y += BLANK_H;
+                // The copy/browser status takes the line after the quiet
+                // countdown. Reserve the same height for its empty placeholder
+                // so the rows never move when that status appears.
+                let blank_h = if previous == Some(SignInLineKind::Quiet) {
+                    INFO_H
+                } else {
+                    BLANK_H
+                };
+                let rect = Rect::new(PAD, y, LOGICAL_WIDTH - PAD * 2.0, blank_h);
+                y += blank_h;
                 rect
             }
             SignInLineKind::Hint => Rect::new(PAD, height - 46.0, LOGICAL_WIDTH - PAD * 2.0, 34.0),
         };
         rects[index] = rect;
-    }
-    // Keep the window size stable, but do not leave short endings and the
-    // signed-in confirmation stranded at the top of a tall empty dialog.
-    let available = (height - 46.0 - 24.0 - FLOW_Y).max(0.0);
-    let offset = ((available - (y - FLOW_Y)) / 2.0).max(0.0);
-    if offset > 0.0 {
-        for (rect, line) in rects.iter_mut().zip(lines) {
-            if !matches!(line.kind, SignInLineKind::Title | SignInLineKind::Hint) {
-                rect.y += offset;
-            }
-        }
     }
     rects
 }
@@ -198,6 +199,24 @@ fn paint_hint(canvas: &mut Canvas<'_>, fonts: &Fonts, text: &str, rect: Rect) {
     }
 }
 
+/// The model deliberately withholds focus while the code request is out, so a
+/// second Enter cannot cancel it. The drawing still shows Cancel as the active
+/// action of the window that just opened. The model keeps the same row.
+fn paint_focus(lines: &[SignInLine], index: usize) -> bool {
+    if lines[index].focused {
+        return true;
+    }
+    if lines.iter().any(|line| line.focused) {
+        return false;
+    }
+    let only_row = lines
+        .iter()
+        .filter(|line| matches!(line.kind, SignInLineKind::Row(_)))
+        .count()
+        == 1;
+    matches!(lines[index].kind, SignInLineKind::Row(SignInRow::Cancel)) && only_row
+}
+
 /// Paint the whole sign-in window and return the matching hit layout.
 pub fn paint_sign_in(
     pixels: &mut [u32],
@@ -247,7 +266,13 @@ pub fn paint_sign_in(
                     TargetKind::Secondary => ButtonKind::Secondary,
                     TargetKind::Quiet => ButtonKind::Quiet,
                 };
-                canvas.button(fonts, target.rect, clean(&line.text), kind, line.focused);
+                canvas.button(
+                    fonts,
+                    target.rect,
+                    clean(&line.text),
+                    kind,
+                    paint_focus(lines, index),
+                );
             }
             SignInLineKind::Hint => paint_hint(&mut canvas, fonts, &line.text, rect),
             SignInLineKind::Blank | SignInLineKind::CodeGap => {}
@@ -367,6 +392,64 @@ mod tests {
     }
 
     #[test]
+    fn result_messages_and_buttons_start_under_the_title_at_the_stable_height() {
+        let now = Instant::now();
+        for (name, model) in every_state(now).into_iter().filter(|(name, _)| {
+            matches!(
+                *name,
+                "signed-in"
+                    | "denied"
+                    | "expired"
+                    | "offline"
+                    | "unavailable"
+                    | "keychain-failed"
+                    | "keychain-unreadable"
+            )
+        }) {
+            let lines = model.lines(now, Language::English);
+            let layout = layout_for(&model, now);
+            let message = lines
+                .iter()
+                .position(|line| line.kind == SignInLineKind::Info)
+                .unwrap();
+            assert_eq!(
+                layout.rect_for_line(message).unwrap().y,
+                super::FLOW_Y + super::BLANK_H,
+                "{name}"
+            );
+            let first_row = lines
+                .iter()
+                .position(|line| matches!(line.kind, SignInLineKind::Row(_)))
+                .unwrap();
+            let row = layout.rect_for_line(first_row).unwrap();
+            assert!(row.y < 160.0, "{name}: the button follows the message");
+            assert_eq!(logical_height(model.max_lines()), LOGICAL_HEIGHT, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_copy_or_browser_status_keeps_the_waiting_rows_in_place() {
+        let now = Instant::now();
+        let baseline = layout_for(&waiting(now), now).targets;
+        for (name, model) in every_state(now).into_iter().filter(|(name, _)| {
+            matches!(
+                *name,
+                "copied" | "copy-failed" | "browser-failed" | "reconnecting"
+            )
+        }) {
+            let layout = layout_for(&model, now);
+            assert_eq!(layout.targets, baseline, "{name}");
+            let lines = model.lines(now, Language::English);
+            let quiet = lines
+                .iter()
+                .position(|line| line.kind == SignInLineKind::Quiet)
+                .unwrap();
+            let status = layout.rect_for_line(quiet + 1).unwrap();
+            assert_eq!(status.h, super::INFO_H, "{name}: reserved status line");
+        }
+    }
+
+    #[test]
     fn the_waiting_rows_keep_open_primary_copy_secondary_and_cancel_quiet() {
         let now = Instant::now();
         let model = waiting(now);
@@ -423,6 +506,15 @@ mod tests {
         ] {
             let lines = model.lines(now, Language::English);
             let layout = layout_sign_in(&lines, logical_height(model.max_lines()));
+            let first_info = lines
+                .iter()
+                .position(|line| line.kind == SignInLineKind::Info)
+                .unwrap();
+            assert_eq!(
+                layout.rect_for_line(first_info).unwrap().y,
+                super::FLOW_Y + super::BLANK_H,
+                "{name}: the message starts under the title"
+            );
             let last_row = layout.targets.last().unwrap().rect;
             let hint = lines
                 .iter()
@@ -431,10 +523,6 @@ mod tests {
                 .unwrap();
             assert!(hint.y >= last_row.bottom(), "{name}: {hint:?} {last_row:?}");
             assert!(hint.bottom() <= expected, "{name}");
-            assert!(
-                hint.y - last_row.bottom() <= 190.0,
-                "{name}: lower empty space stays bounded"
-            );
         }
 
         let lines = waiting(now).lines(now, Language::English);
@@ -511,6 +599,34 @@ mod tests {
         assert_eq!(lines[focused].kind, SignInLineKind::Row(SignInRow::Open));
         let target = layout.target_for_line(focused).unwrap();
         assert!(target.rect.bottom() < logical_height(model.max_lines()));
+    }
+
+    #[test]
+    fn the_requesting_cancel_shows_a_focus_ring_when_the_window_opens() {
+        let now = Instant::now();
+        let model = SignInModel::requesting("helloorbit.app", now);
+        let lines = model.lines(now, Language::English);
+        assert!(lines.iter().all(|line| !line.focused));
+        let (width, height) = super::physical_size(1.0, model.max_lines());
+        let mut pixels = vec![0; (width * height) as usize];
+        let layout = paint_sign_in(
+            &mut pixels,
+            width,
+            height,
+            1.0,
+            LIGHT,
+            &Fonts::new(),
+            &lines,
+        );
+        let cancel = lines
+            .iter()
+            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Cancel))
+            .unwrap();
+        let rect = layout.target_for_line(cancel).unwrap().rect;
+        let x = (rect.x + rect.w / 2.0) as usize;
+        let y = (rect.y - 2.0) as usize;
+        assert_eq!(pixels[y * width as usize + x], LIGHT.focus);
+        assert_eq!(layout.primary_count(), 0);
     }
 
     #[test]
