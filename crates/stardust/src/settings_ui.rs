@@ -30,8 +30,7 @@ const NOTE_LINES: f32 = 2.0;
 const NOTE_TOP: f32 = 17.0;
 const NOTE_LINE_H: f32 = 20.0;
 const BOTTOM_PAD: f32 = 24.0;
-pub(crate) const PRIVACY_NOTE: &str =
-    "Each alert sends only what its consent page lists. Nothing else.";
+pub(crate) const PRIVACY_NOTE: &str = "Each alert sends only what its consent page lists.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
@@ -1477,7 +1476,7 @@ mod tests {
         assert_eq!((test.rect.y, test.rect.h), (66.0, 32.0));
         assert!(super::PRIVACY_NOTE.ends_with('.'));
         assert!(super::PRIVACY_NOTE.contains("consent page"));
-        assert_eq!(super::note_line_count(Some(&fonts)), 2.0);
+        assert_eq!(super::note_line_count(Some(&fonts)), 1.0);
 
         let mut pixels = vec![0; (413 * height as u32) as usize];
         paint_settings(
@@ -1882,11 +1881,8 @@ mod tests {
     #[test]
     fn privacy_note_is_one_short_true_sentence() {
         let note = super::PRIVACY_NOTE;
-        assert_eq!(
-            note,
-            "Each alert sends only what its consent page lists. Nothing else."
-        );
-        assert_eq!(note.matches('.').count(), 2);
+        assert_eq!(note, "Each alert sends only what its consent page lists.");
+        assert_eq!(note.matches('.').count(), 1);
     }
 }
 #[cfg(test)]
