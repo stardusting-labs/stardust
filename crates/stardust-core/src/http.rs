@@ -1,4 +1,4 @@
-//! Blocking ORBIT client.
+//! Blocking HelloOrbit client.
 //!
 //! Uses the `ureq` agent already in the workspace. The access token is sent
 //! as a bearer header and is not written to logs or to the error text.

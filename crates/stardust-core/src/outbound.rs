@@ -1,4 +1,4 @@
-//! Outbound posts in the shape ORBIT's webhook draft uses.
+//! Outbound posts in the shape HelloOrbit's webhook draft uses.
 //!
 //! A high-severity item is posted from the check that observed it, including
 //! during quiet hours. Other results wait for a check outside quiet hours.
@@ -367,7 +367,7 @@ fn slack_body(generic: &Value) -> Value {
     json!({
         "text": cadence,
         "blocks": [
-            { "type": "header", "text": { "type": "plain_text", "text": "ORBIT workspace update", "emoji": false } },
+            { "type": "header", "text": { "type": "plain_text", "text": "HelloOrbit workspace update", "emoji": false } },
             { "type": "section", "text": { "type": "mrkdwn", "text": slack_escape(summary) } },
             { "type": "context", "elements": [{ "type": "mrkdwn", "text": slack_escape(&cadence) }] },
             { "type": "section", "text": { "type": "mrkdwn", "text": format!("<{link}|Open workspace>") } }
@@ -390,7 +390,7 @@ fn teams_body(generic: &Value) -> Value {
                 "type": "AdaptiveCard",
                 "version": "1.4",
                 "body": [
-                    { "type": "TextBlock", "text": "ORBIT workspace update", "wrap": true, "weight": "Bolder" },
+                    { "type": "TextBlock", "text": "HelloOrbit workspace update", "wrap": true, "weight": "Bolder" },
                     { "type": "TextBlock", "text": summary, "wrap": true },
                     { "type": "TextBlock", "text": cadence, "wrap": true }
                 ],
@@ -572,7 +572,7 @@ fn clip_text(value: &str) -> String {
         .take(280)
         .collect();
     if cleaned.is_empty() {
-        "ORBIT workspace update".to_string()
+        "HelloOrbit workspace update".to_string()
     } else {
         cleaned
     }

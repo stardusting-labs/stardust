@@ -536,7 +536,7 @@ mod tests {
         assert!(bitmap_has('A'));
         assert!(bitmap_has(' '));
         assert!(!bitmap_has('\u{FFFF}'));
-        assert_eq!(text_columns("ORBIT sign-in"), 13);
+        assert_eq!(text_columns("HelloOrbit sign-in"), 18);
     }
 
     #[test]

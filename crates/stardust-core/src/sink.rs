@@ -24,7 +24,7 @@ pub const PAGERDUTY_DEFAULT_HOST: &str = "events.pagerduty.com";
 /// Id of the fixed message that "Send test" posts.
 pub const TEST_ALERT_ID: &str = "stardust-test";
 
-const OPEN_LABEL: &str = "Open in ORBIT";
+const OPEN_LABEL: &str = "Open in HelloOrbit";
 const EVENT_FINDING: &str = "finding.created";
 /// A JSON webhook can tell "Send test" from a real alert by this.
 const EVENT_TEST: &str = "stardust.test";
@@ -44,7 +44,7 @@ pub struct Alert {
     pub severity: Severity,
     pub title: String,
     pub created_at: DateTime<Utc>,
-    /// An https page on the configured ORBIT host, or nothing.
+    /// An https page on the configured HelloOrbit host, or nothing.
     pub link: Option<String>,
 }
 
@@ -485,7 +485,7 @@ impl Sink for WebhookSink<'_> {
     }
 }
 
-/// The JSON webhook body for one alert, in the shape of ORBIT's webhook event
+/// The JSON webhook body for one alert, in the shape of HelloOrbit's webhook event
 /// draft. Anything added here must be added to what
 /// [`crate::consent::what_is_sent`] states for this kind.
 fn alert_event(alert: &Alert, interval_minutes: u32, now: DateTime<Utc>) -> Value {
@@ -621,7 +621,7 @@ fn pagerduty_trigger(alert: &Alert, source: &str, routing_key: &str) -> Value {
             "source": source,
             "severity": pagerduty_severity(alert.severity),
             "timestamp": stamp(alert.created_at),
-            "component": "ORBIT",
+            "component": "HelloOrbit",
             "class": "finding",
             "custom_details": { "alert_id": alert.id, "severity": severity_key(alert.severity) }
         },
@@ -656,9 +656,9 @@ fn heading(alert: &Alert) -> &'static str {
         return "Stardust test message";
     }
     match alert.severity {
-        Severity::High => "ORBIT high-severity item",
-        Severity::Medium => "ORBIT medium-severity item",
-        Severity::Low => "ORBIT low-severity item",
+        Severity::High => "HelloOrbit high-severity item",
+        Severity::Medium => "HelloOrbit medium-severity item",
+        Severity::Low => "HelloOrbit low-severity item",
     }
 }
 
@@ -732,7 +732,7 @@ fn clip_text(value: &str, max: usize) -> String {
         .take(max)
         .collect();
     if cleaned.trim().is_empty() {
-        "ORBIT item".to_string()
+        "HelloOrbit item".to_string()
     } else {
         cleaned
     }
@@ -1111,7 +1111,7 @@ mod tests {
             assert!(!body.contains("helloorbit.app\""), "{kind:?}: {body}");
             assert_eq!(
                 what_is_sent(integration),
-                Some("Alert title, severity, time, and ORBIT link. Nothing else.")
+                Some("Alert title, severity, time, and HelloOrbit link. Nothing else.")
             );
         }
 
@@ -1130,7 +1130,7 @@ mod tests {
         assert_eq!(body["payload"]["custom_details"]["alert_id"], "alert-id-1");
         assert_eq!(body["routing_key"], ROUTING_KEY);
         let stated = what_is_sent(IntegrationKind::PagerDuty).unwrap();
-        for part in ["alert ID", "ORBIT host", "routing key"] {
+        for part in ["alert ID", "HelloOrbit host", "routing key"] {
             assert!(stated.contains(part), "{part}");
         }
 
@@ -1174,7 +1174,7 @@ mod tests {
             "title",
             "severity",
             "alert and check times",
-            "ORBIT link",
+            "HelloOrbit link",
             "alert ID",
             "event ID",
             "placeholder tenant and workspace IDs",

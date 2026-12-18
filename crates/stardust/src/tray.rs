@@ -14,7 +14,7 @@ use stardust_core::text::{
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-/// Menu text for the current config and check. The ORBIT connection line is
+/// Menu text for the current config and check. The HelloOrbit connection line is
 /// there only with auto sign-in or the launch sign-in window on, "Send test"
 /// only with routing on, the integrations line opens the panel only with the
 /// panel on, and "Sign out" only with the launch sign-in window on.
@@ -242,7 +242,7 @@ mod tests {
         live.note_session(Some(Utc::now() - TimeDelta::seconds(5)));
         let text = tray_text(&config, &live, ENGLISH);
         assert_eq!(text.account, TrayAccount::SignIn);
-        assert_eq!(text.status.as_deref(), Some("ORBIT: Connected"));
+        assert_eq!(text.status.as_deref(), Some("HelloOrbit: Connected"));
     }
 
     #[test]
@@ -255,11 +255,11 @@ mod tests {
         live.set_signed_in(false);
         let text = tray_text(&config, &live, ENGLISH);
         assert_eq!(text.account, TrayAccount::SignIn);
-        assert_eq!(text.status.as_deref(), Some("ORBIT: Signed out"));
+        assert_eq!(text.status.as_deref(), Some("HelloOrbit: Signed out"));
         live.set_signed_in(true);
         let text = tray_text(&config, &live, ENGLISH);
         assert_eq!(text.account, TrayAccount::SignOut);
-        assert_eq!(text.status.as_deref(), Some("ORBIT: Connected"));
+        assert_eq!(text.status.as_deref(), Some("HelloOrbit: Connected"));
         assert_eq!(
             text.session_expiry.as_deref(),
             Some("Sessions last 5 min. Sign in again after they end.")
@@ -290,7 +290,7 @@ mod tests {
         live.note_session(Some(Utc::now() - TimeDelta::seconds(1)));
         let text = tray_text(&config, &live, ENGLISH);
         assert_eq!(text.account, TrayAccount::SignIn);
-        assert_eq!(text.status.as_deref(), Some("ORBIT: Signed out"));
+        assert_eq!(text.status.as_deref(), Some("HelloOrbit: Signed out"));
         assert_eq!(
             text.session_expiry.as_deref(),
             Some("Sessions last 5 min. Sign in again after they end.")

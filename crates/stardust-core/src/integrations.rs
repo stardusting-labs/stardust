@@ -123,7 +123,7 @@ pub fn catalog() -> &'static [CatalogEntry] {
         },
         CatalogEntry {
             kind: IntegrationKind::OrbitMcp,
-            name: "ORBIT MCP",
+            name: "HelloOrbit MCP",
             summary: "Optional MCP client. Off until an https endpoint is saved",
         },
         CatalogEntry {

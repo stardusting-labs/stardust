@@ -1,9 +1,9 @@
 {
-  "text": "ORBIT high-severity item: api.example:443 key-exchange x25519 &lt;!channel&gt; &amp; [docs](https://evil.example)",
+  "text": "HelloOrbit high-severity item: api.example:443 key-exchange x25519 &lt;!channel&gt; &amp; [docs](https://evil.example)",
   "blocks": [
     {
       "type": "header",
-      "text": { "type": "plain_text", "text": "ORBIT high-severity item", "emoji": false }
+      "text": { "type": "plain_text", "text": "HelloOrbit high-severity item", "emoji": false }
     },
     {
       "type": "section",
@@ -23,7 +23,7 @@
       "elements": [
         {
           "type": "button",
-          "text": { "type": "plain_text", "text": "Open in ORBIT", "emoji": false },
+          "text": { "type": "plain_text", "text": "Open in HelloOrbit", "emoji": false },
           "url": "https://helloorbit.app/rust-preview/pqc/studio/app/control-room/needs-attention"
         }
       ]

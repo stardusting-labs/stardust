@@ -11,7 +11,7 @@
         "body": [
           {
             "type": "TextBlock",
-            "text": "ORBIT high-severity item",
+            "text": "HelloOrbit high-severity item",
             "weight": "Bolder",
             "size": "Medium",
             "wrap": true
@@ -32,7 +32,7 @@
         "actions": [
           {
             "type": "Action.OpenUrl",
-            "title": "Open in ORBIT",
+            "title": "Open in HelloOrbit",
             "url": "https://helloorbit.app/rust-preview/pqc/studio/app/control-room/needs-attention"
           }
         ]

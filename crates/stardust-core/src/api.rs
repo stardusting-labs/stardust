@@ -1,4 +1,4 @@
-//! ORBIT device sign-in and the desktop status and alerts surface.
+//! HelloOrbit device sign-in and the desktop status and alerts surface.
 //!
 //! JSON matches `docs/contracts/stardust-desktop-api-v1.md`.
 //! `POST /api/pqc/v1/account/device/code` and
@@ -34,19 +34,19 @@ pub const PLACEHOLDER_ORIGIN: &str = DEFAULT_SERVER_BASE;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OrbitError {
-    #[error("ORBIT desktop alerts are turned off")]
+    #[error("HelloOrbit desktop alerts are turned off")]
     FeatureOff,
-    #[error("ORBIT sign-in expired")]
+    #[error("HelloOrbit sign-in expired")]
     Unauthorized,
-    #[error("ORBIT could not be reached")]
+    #[error("HelloOrbit could not be reached")]
     Unreachable,
-    #[error("ORBIT response could not be read")]
+    #[error("HelloOrbit response could not be read")]
     Response,
-    #[error("ORBIT refused the request")]
+    #[error("HelloOrbit refused the request")]
     Refused,
     #[error("the sign-in code expired")]
     Expired,
-    #[error("ORBIT denied the sign-in")]
+    #[error("HelloOrbit denied the sign-in")]
     Denied,
     #[error("server address was refused")]
     ServerBase,

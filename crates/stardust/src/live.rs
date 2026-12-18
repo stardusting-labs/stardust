@@ -1,5 +1,5 @@
 //! State shared by the tray, the windows, and the check timer: the latest
-//! check, the monitor scale, and, with the newer features on, the ORBIT
+//! check, the monitor scale, and, with the newer features on, the HelloOrbit
 //! connection and the requests the check timer carries out on its next tick.
 
 use chrono::{DateTime, Utc};

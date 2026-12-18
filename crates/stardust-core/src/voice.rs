@@ -24,7 +24,7 @@ pub fn enabled_from_env() -> bool {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum VoiceError {
-    #[error("Invalid ORBIT server origin")]
+    #[error("Invalid HelloOrbit server origin")]
     ServerBase,
     #[error("Invalid voice audio")]
     InvalidAudio,

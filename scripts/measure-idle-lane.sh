@@ -23,7 +23,7 @@
 # BEFORE. The script prints OVERALL PASS or OVERALL FAIL and exits 0.
 #
 # sign-in and sign-out use the keychain entry a real Stardust sign-in uses,
-# so an existing ORBIT sign-in on this machine is removed. Signed-in runs
+# so an existing HelloOrbit sign-in on this machine is removed. Signed-in runs
 # start on the current session bus so the app reads the token that sign-in
 # stored; the other runs use dbus-run-session when it is installed.
 # The mock token lasts 5 minutes, so keep IDLE_SECONDS under about 280.
@@ -118,7 +118,7 @@ echo "idle ${idle_seconds}s per run, five VmRSS samples one second apart, $runs 
 echo "note: sign-in and sign-out use the system keychain; an existing Stardust sign-in is removed"
 
 echo
-echo "== build mock ORBIT"
+echo "== build mock HelloOrbit"
 rustc --edition 2021 -O "$root/scripts/mock_orbit.rs" -o "$mock_bin"
 
 echo "== build AFTER (working tree)"
@@ -282,9 +282,9 @@ measure() {
         fi
       fi
     elif [[ "$mode" == signed-in ]]; then
-      echo "mock ORBIT did not start: scenario B skipped"
+      echo "mock HelloOrbit did not start: scenario B skipped"
     else
-      echo "mock ORBIT did not start: scenario C runs signed out"
+      echo "mock HelloOrbit did not start: scenario C runs signed out"
     fi
 
     if [[ "$signed_in" == yes ]]; then
