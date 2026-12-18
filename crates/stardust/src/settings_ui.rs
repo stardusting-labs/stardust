@@ -1,31 +1,36 @@
-//! Semantic layout for the settings window.
+//! Semantic layout for the settings and alert-destination windows.
 //!
-//! [`SettingsModel`](stardust_core::settings::SettingsModel) owns the rows and
-//! the result of every key or click. This module gives those rows real
-//! controls and one logical-pixel hit rectangle per action. The same layout is
-//! used to paint and to hit-test, so a control cannot draw in one place and
-//! answer the mouse in another.
+//! The model owns rows and actions. This module places the owner-approved
+//! 413 px frame, paints it, and returns the same rectangles for hit testing.
+//! Every size is a logical pixel; the canvas scales it for the display.
 
-use crate::ui::{ButtonKind, Canvas, Fonts, Rect, TextStyle, Theme, MIN_TARGET};
-use stardust_core::i18n::{interval_label, tr, Language, Msg};
-use stardust_core::pet::PetSkin;
+use crate::ui::{
+    paint_title_bar, title_back_rect, title_close_rect, ButtonKind, Canvas, Fonts, Rect, TextStyle,
+    Theme, TITLE_HEIGHT, WINDOW_WIDTH,
+};
+use stardust_core::i18n::{tr, Language, Msg};
+use stardust_core::pet::{PetPose, PetSkin};
 use stardust_core::settings::{Line, LineKind, PanelRow, Row, SettingsView};
 
-pub const LOGICAL_WIDTH: f32 = 540.0;
-pub const LOGICAL_HEIGHT: f32 = 540.0;
-/// A compact page still leaves room for its title, controls, and hint.
-pub const MIN_LOGICAL_HEIGHT: f32 = 260.0;
+pub const LOGICAL_WIDTH: f32 = WINDOW_WIDTH;
+/// The signed-in main page with all six rows, as drawn.
+pub const LOGICAL_HEIGHT: f32 = 436.0;
+pub const MIN_LOGICAL_HEIGHT: f32 = 173.0;
 const PAD: f32 = 24.0;
-const TITLE_Y: f32 = 24.0;
-const MAIN_ROWS_Y: f32 = 118.0;
-const MAIN_ROW_H: f32 = 46.0;
-const ACCOUNT_GAP: f32 = 12.0;
-const ROW_CONTENT_PAD: f32 = 12.0;
-const PANEL_Y: f32 = 108.0;
-const PANEL_STATUS_Y: f32 = 42.0;
-const PANEL_HOST_Y: f32 = 58.0;
-const PANEL_STATUS_SIZE: f32 = 13.0;
-const PANEL_HOST_SIZE: f32 = 12.0;
+const CONTENT_W: f32 = 365.0;
+const ACCOUNT_Y: f32 = 52.0;
+const ACCOUNT_H: f32 = 72.0;
+const ACCOUNT_SIGNED_OUT_H: f32 = 136.0;
+const ROW_H: f32 = 48.0;
+const PANEL_ROW_H: f32 = 60.0;
+const PANEL_ROW_Y: f32 = 52.0;
+const NEXT_PAGE_H: f32 = 40.0;
+const NOTE_LINES: f32 = 2.0;
+const NOTE_TOP: f32 = 17.0;
+const NOTE_LINE_H: f32 = 20.0;
+const BOTTOM_PAD: f32 = 24.0;
+pub(crate) const PRIVACY_NOTE: &str =
+    "Each alert sends its title, severity, time, a HelloOrbit link, and destination-specific delivery data.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetKind {
@@ -53,6 +58,10 @@ enum Screen {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsLayout {
     pub targets: Vec<Target>,
+    /// The custom title bar's close box, when a layout has been built.
+    pub close: Option<Rect>,
+    /// The panel's title-bar Back action.
+    pub back: Option<Rect>,
 }
 
 /// A failed change is shown beside the control it belongs to. The model does
@@ -147,101 +156,132 @@ impl SettingsLayout {
 fn screen_of(lines: &[Line]) -> Screen {
     if lines
         .iter()
-        .any(|line| matches!(line.kind, LineKind::Row(_)))
-    {
-        Screen::Main
-    } else if lines
-        .iter()
-        .any(|line| matches!(line.kind, LineKind::Panel(PanelRow::Cancel)))
+        .any(|line| matches!(line.kind, LineKind::Panel(PanelRow::Accept)))
     {
         Screen::Consent
-    } else {
+    } else if lines
+        .iter()
+        .any(|line| matches!(line.kind, LineKind::Panel(_)))
+    {
         Screen::Panel
-    }
-}
-
-/// The bottom of the last ordinary main row. Done follows it with a 20 px gap.
-fn main_content_bottom(lines: &[Line]) -> f32 {
-    let mut y = MAIN_ROWS_Y;
-    for line in lines {
-        let LineKind::Row(row) = line.kind else {
-            continue;
-        };
-        if row == Row::Done {
-            continue;
-        }
-        y += MAIN_ROW_H;
-        if row == Row::Account {
-            y += ACCOUNT_GAP;
-        }
-    }
-    y
-}
-
-/// The bottom of the last integrations control, before Back.
-fn panel_content_bottom(lines: &[Line]) -> f32 {
-    let mut y = PANEL_Y;
-    for line in lines {
-        match line.kind {
-            LineKind::Panel(PanelRow::Toggle(_)) => y += 76.0,
-            LineKind::Panel(PanelRow::NextPage) => y += 48.0,
-            _ => {}
-        }
-    }
-    y
-}
-
-/// Where the consent buttons start. With real fonts, measure the same wrapped
-/// lines that paint_consent draws; without them, estimate one line per model
-/// row, which is enough for the model's already wrapped text.
-fn consent_buttons_y(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
-    let mut y = 72.0;
-    if let Some(fonts) = fonts {
-        let mut pixel = [0u32; 1];
-        let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, crate::ui::LIGHT);
-        for line in lines.iter().filter(|line| line.kind == LineKind::Info) {
-            let style = if y < 100.0 {
-                label_style(canvas.theme)
-            } else {
-                muted_style(canvas.theme)
-            };
-            let wrapped = canvas.wrap_text(fonts, &line.text, style, LOGICAL_WIDTH - PAD * 2.0);
-            y += wrapped.len() as f32 * 22.0;
-        }
     } else {
-        y += lines
-            .iter()
-            .filter(|line| line.kind == LineKind::Info)
-            .count() as f32
-            * 22.0;
+        Screen::Main
     }
-    y + 26.0
+}
+
+fn signed_in(lines: &[Line]) -> bool {
+    lines.iter().any(|line| {
+        matches!(
+            line.kind,
+            LineKind::Row(Row::CheckEvery | Row::Integrations)
+        )
+    })
+}
+
+fn main_row_count(lines: &[Line]) -> usize {
+    lines
+        .iter()
+        .filter(|line| matches!(line.kind, LineKind::Row(row) if row != Row::Account && row != Row::Done))
+        .count()
+}
+
+fn main_height(lines: &[Line]) -> f32 {
+    let account = if signed_in(lines) {
+        ACCOUNT_H
+    } else {
+        ACCOUNT_SIGNED_OUT_H
+    };
+    TITLE_HEIGHT + 12.0 + account + main_row_count(lines) as f32 * ROW_H + BOTTOM_PAD
+}
+
+fn panel_entry_count(lines: &[Line]) -> usize {
+    lines
+        .iter()
+        .filter(|line| matches!(line.kind, LineKind::Panel(PanelRow::Toggle(_))))
+        .count()
+}
+
+fn panel_has_next(lines: &[Line]) -> bool {
+    lines
+        .iter()
+        .any(|line| matches!(line.kind, LineKind::Panel(PanelRow::NextPage)))
+}
+
+fn panel_height(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
+    let entries = panel_entry_count(lines).max(1) as f32;
+    let next = if panel_has_next(lines) {
+        NEXT_PAGE_H
+    } else {
+        0.0
+    };
+    let note_lines = note_line_count(fonts).max(NOTE_LINES);
+    TITLE_HEIGHT
+        + 12.0
+        + entries * PANEL_ROW_H
+        + next
+        + NOTE_TOP
+        + note_lines * NOTE_LINE_H
+        + BOTTOM_PAD
+}
+
+fn note_line_count(fonts: Option<&Fonts>) -> f32 {
+    let Some(fonts) = fonts else {
+        return NOTE_LINES;
+    };
+    let mut pixel = [0u32; 1];
+    let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, crate::ui::LIGHT);
+    canvas
+        .wrap_text(
+            fonts,
+            PRIVACY_NOTE,
+            TextStyle::new(13.0, crate::ui::LIGHT.muted),
+            CONTENT_W,
+        )
+        .len()
+        .max(1) as f32
+}
+
+fn consent_height(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
+    let mut body_lines = 0usize;
+    for line in lines.iter().filter(|line| line.kind == LineKind::Info) {
+        body_lines += match fonts {
+            Some(fonts) => {
+                let mut pixel = [0u32; 1];
+                let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, crate::ui::LIGHT);
+                canvas
+                    .wrap_text(
+                        fonts,
+                        &line.text,
+                        TextStyle::new(14.0, crate::ui::LIGHT.text),
+                        CONTENT_W,
+                    )
+                    .len()
+                    .max(1)
+            }
+            None => line.text.chars().count().div_ceil(52).max(1),
+        };
+    }
+    TITLE_HEIGHT + 12.0 + 26.0 + 12.0 + body_lines as f32 * NOTE_LINE_H + 24.0 + 44.0 + BOTTOM_PAD
 }
 
 fn measured_logical_height(lines: &[Line], fonts: Option<&Fonts>) -> f32 {
-    let content = match screen_of(lines) {
-        Screen::Main => main_content_bottom(lines) + 88.0,
-        Screen::Panel => panel_content_bottom(lines) + 88.0,
-        // Leave room for the hint below both buttons, not behind them.
-        Screen::Consent => consent_buttons_y(lines, fonts) + 96.0,
+    let height = match screen_of(lines) {
+        Screen::Main => main_height(lines),
+        Screen::Panel => panel_height(lines, fonts),
+        Screen::Consent => consent_height(lines, fonts),
     };
-    content.max(MIN_LOGICAL_HEIGHT)
+    height.max(MIN_LOGICAL_HEIGHT)
 }
 
-/// Natural height of the page described by the model's lines. Main, panel and
-/// consent each keep their own height, while a state change that does not
-/// change the page keeps the same height.
+/// Natural height of the page described by the model's lines.
 pub fn logical_height(lines: &[Line]) -> f32 {
     measured_logical_height(lines, None)
 }
 
-/// The same height using the real font metrics, so a wrapped consent line
-/// cannot push the buttons out of the window.
+/// The same height using the real font metrics, so a wrapped privacy note or
+/// consent line cannot push controls out of the window.
 pub fn logical_height_with_fonts(lines: &[Line], fonts: &Fonts) -> f32 {
-    match screen_of(lines) {
-        Screen::Consent => measured_logical_height(lines, Some(fonts)),
-        Screen::Main | Screen::Panel => logical_height(lines),
-    }
+    measured_logical_height(lines, Some(fonts))
 }
 
 /// Build the layout from the same model lines that supply the actions. The
@@ -256,7 +296,6 @@ pub fn layout_settings(
     layout_settings_inner(lines, width, height, language, None)
 }
 
-/// Layout with real text metrics, used by the painter.
 pub fn layout_settings_with_fonts(
     lines: &[Line],
     width: f32,
@@ -267,97 +306,178 @@ pub fn layout_settings_with_fonts(
     layout_settings_inner(lines, width, height, language, Some(fonts))
 }
 
+fn choice_anchor(lines: &[Line], targets: &[Target], row: Row) -> Option<Rect> {
+    let index = lines
+        .iter()
+        .position(|line| line.kind == LineKind::Row(row))?;
+    targets
+        .iter()
+        .find(|target| target.line == index)
+        .map(|target| target.rect)
+}
+
+fn choice_row(lines: &[Line]) -> Option<Row> {
+    lines
+        .iter()
+        .find(|line| line.kind == LineKind::Choice(0))
+        .and_then(|_| {
+            lines.iter().find_map(|line| match line.kind {
+                LineKind::Row(row) if line.focused => Some(row),
+                _ => None,
+            })
+        })
+}
+
+fn layout_choices(lines: &[Line], targets: &mut Vec<Target>, height: f32, row: Row) {
+    let Some(anchor) = choice_anchor(lines, targets, row) else {
+        return;
+    };
+    let count = lines
+        .iter()
+        .filter(|line| matches!(line.kind, LineKind::Choice(_)))
+        .count();
+    if count == 0 {
+        return;
+    }
+    let popup_h = count as f32 * 36.0 + 8.0;
+    let mut y = anchor.bottom() + 4.0;
+    if y + popup_h > height - 8.0 {
+        y = (anchor.y - 4.0 - popup_h).max(TITLE_HEIGHT + 4.0);
+    }
+    let popup = Rect::new(anchor.right() - 188.0, y, 188.0, popup_h);
+    for (index, line) in lines.iter().enumerate() {
+        if let LineKind::Choice(_) = line.kind {
+            targets.push(Target {
+                line: index,
+                rect: Rect::new(popup.x + 4.0, popup.y + 4.0, popup.w - 8.0, 36.0),
+                kind: TargetKind::Choice,
+            });
+        }
+    }
+    // Keep the choice targets ordered by their option index even when their
+    // painted rectangle is the same size.
+    let first = targets.len() - count;
+    for (offset, line) in lines.iter().enumerate() {
+        if let LineKind::Choice(option) = line.kind {
+            if let Some(target) = targets.get_mut(first + option) {
+                target.line = offset;
+                target.rect.y = popup.y + 4.0 + option as f32 * 36.0;
+            }
+        }
+    }
+}
+
 fn layout_settings_inner(
     lines: &[Line],
     width: f32,
-    _height: f32,
-    language: Language,
-    fonts: Option<&Fonts>,
+    height: f32,
+    _language: Language,
+    _fonts: Option<&Fonts>,
 ) -> SettingsLayout {
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        LOGICAL_WIDTH
+    };
+    // The approved frame is 413 px. Keeping this parameter named makes a
+    // wrong physical size visible in hit tests instead of silently using it.
+    debug_assert!((width - LOGICAL_WIDTH).abs() < 0.5);
+    let height = if height.is_finite() && height > 0.0 {
+        height
+    } else {
+        logical_height(lines)
+    };
     let mut targets = Vec::new();
+    let mut back = None;
     match screen_of(lines) {
         Screen::Main => {
-            let done_y = main_content_bottom(lines) + 20.0;
-            let mut y = MAIN_ROWS_Y;
+            let mut y = ACCOUNT_Y;
             for (index, line) in lines.iter().enumerate() {
                 let LineKind::Row(row) = line.kind else {
                     continue;
                 };
                 if row == Row::Done {
-                    targets.push(Target {
-                        line: index,
-                        rect: Rect::new(width - PAD - 132.0, done_y, 132.0, 44.0),
-                        kind: TargetKind::Primary,
-                    });
                     continue;
                 }
+                let row_h = if row == Row::Account {
+                    if signed_in(lines) {
+                        ACCOUNT_H
+                    } else {
+                        ACCOUNT_SIGNED_OUT_H
+                    }
+                } else {
+                    ROW_H
+                };
                 let kind = match row {
                     Row::CheckEvery | Row::PetSkin | Row::PetSize => TargetKind::Choice,
                     Row::StartAtLogin | Row::ShowCharacter => TargetKind::Switch,
+                    Row::Account if !signed_in(lines) => TargetKind::Primary,
                     _ => TargetKind::Row,
                 };
                 targets.push(Target {
                     line: index,
-                    rect: Rect::new(PAD, y, width - PAD * 2.0, MAIN_ROW_H - 2.0),
+                    rect: Rect::new(PAD, y, CONTENT_W, row_h),
                     kind,
                 });
-                y += MAIN_ROW_H;
-                if row == Row::Account {
-                    y += ACCOUNT_GAP;
-                }
+                y += row_h;
+            }
+            if let Some(row) = choice_row(lines) {
+                layout_choices(lines, &mut targets, height, row);
             }
         }
         Screen::Panel => {
-            let back_y = panel_content_bottom(lines) + 20.0;
-            let mut y = PANEL_Y;
-            let mut index = 0;
-            while index < lines.len() {
-                let line = &lines[index];
-                let LineKind::Panel(row) = line.kind else {
-                    index += 1;
-                    continue;
-                };
-                match row {
-                    PanelRow::Toggle(_) => {
+            back = Some(title_back_rect());
+            let mut y = PANEL_ROW_Y;
+            // The model puts each Test row after its status line, but the
+            // button belongs beside the toggle in the entry's 60 px row.
+            let mut entry_y = Vec::new();
+            for (index, line) in lines.iter().enumerate() {
+                match line.kind {
+                    LineKind::Panel(PanelRow::Toggle(entry)) => {
+                        entry_y.push((entry, y));
                         targets.push(Target {
                             line: index,
-                            rect: Rect::new(PAD, y, width - PAD * 2.0, 42.0),
+                            rect: Rect::new(341.0, y, 48.0, PANEL_ROW_H),
                             kind: TargetKind::Switch,
                         });
-                        if let Some(test) = lines
-                            .get(index + 2)
-                            .filter(|line| matches!(line.kind, LineKind::Panel(PanelRow::Test(_))))
-                        {
-                            let _ = test;
-                            targets.push(Target {
-                                line: index + 2,
-                                rect: Rect::new(width - PAD - 112.0, y + 44.0, 112.0, 32.0),
-                                kind: TargetKind::Secondary,
-                            });
-                        }
-                        y += 76.0;
                     }
-                    PanelRow::Test(_) => {}
-                    PanelRow::NextPage => {
+                    LineKind::Panel(PanelRow::Test(entry)) => {
+                        let row_y = entry_y
+                            .iter()
+                            .find_map(|(at, y)| (*at == entry).then_some(*y))
+                            .unwrap_or(y);
                         targets.push(Target {
                             line: index,
-                            rect: Rect::new(PAD, y, 160.0, 38.0),
+                            rect: Rect::new(265.0, row_y + 14.0, 74.0, 32.0),
                             kind: TargetKind::Secondary,
                         });
-                        y += 48.0;
                     }
-                    PanelRow::Back => targets.push(Target {
+                    LineKind::Panel(PanelRow::NextPage) => {
+                        targets.push(Target {
+                            line: index,
+                            rect: Rect::new(PAD, y, CONTENT_W, NEXT_PAGE_H),
+                            kind: TargetKind::Secondary,
+                        });
+                        y += NEXT_PAGE_H;
+                    }
+                    LineKind::Panel(PanelRow::Back) => targets.push(Target {
                         line: index,
-                        rect: Rect::new(width - PAD - 112.0, back_y, 112.0, 44.0),
+                        rect: title_back_rect(),
                         kind: TargetKind::Secondary,
                     }),
-                    PanelRow::Accept | PanelRow::Cancel => {}
+                    _ => {}
                 }
-                index += 1;
+                if matches!(line.kind, LineKind::Panel(PanelRow::Toggle(_))) {
+                    y += PANEL_ROW_H;
+                }
             }
         }
         Screen::Consent => {
-            let buttons_y = consent_buttons_y(lines, fonts);
+            let info_lines = lines
+                .iter()
+                .filter(|line| line.kind == LineKind::Info)
+                .count() as f32;
+            let buttons_y = TITLE_HEIGHT + 12.0 + 26.0 + 12.0 + info_lines * NOTE_LINE_H + 24.0;
             let has_accept = lines
                 .iter()
                 .any(|line| matches!(line.kind, LineKind::Panel(PanelRow::Accept)));
@@ -371,9 +491,9 @@ fn layout_settings_inner(
                     LineKind::Panel(PanelRow::Cancel) => targets.push(Target {
                         line: index,
                         rect: if has_accept {
-                            Rect::new(PAD + 222.0, buttons_y, 120.0, 44.0)
+                            Rect::new(PAD + 222.0, buttons_y, 143.0, 44.0)
                         } else {
-                            Rect::new(PAD, buttons_y, 132.0, 44.0)
+                            Rect::new(PAD, buttons_y, 143.0, 44.0)
                         },
                         kind: if has_accept {
                             TargetKind::Secondary
@@ -386,11 +506,18 @@ fn layout_settings_inner(
             }
         }
     }
-    let _ = language;
     debug_assert!(targets
         .iter()
-        .all(|target| target.rect.w >= MIN_TARGET && target.rect.h >= MIN_TARGET));
-    SettingsLayout { targets }
+        .all(|target| target.rect.w >= crate::ui::MIN_TARGET
+            && target.rect.h >= crate::ui::MIN_TARGET));
+    debug_assert!(targets
+        .iter()
+        .all(|target| target.rect.right() <= LOGICAL_WIDTH + 0.5));
+    SettingsLayout {
+        targets,
+        close: Some(title_close_rect()),
+        back,
+    }
 }
 
 pub fn physical_size_for(scale: f32, logical_height: f32) -> (u32, u32) {
@@ -420,23 +547,57 @@ fn clean(text: &str) -> &str {
 }
 
 fn label_style(theme: Theme) -> TextStyle {
-    TextStyle::new(16.0, theme.text)
+    TextStyle::new(14.0, theme.text)
 }
 
 fn muted_style(theme: Theme) -> TextStyle {
-    TextStyle::new(14.0, theme.muted)
+    TextStyle::new(13.0, theme.muted)
 }
 
-fn centered_label_y(canvas: &Canvas<'_>, fonts: &Fonts, rect: Rect, style: TextStyle) -> f32 {
-    rect.y + (rect.h - canvas.line_height(fonts, style)) / 2.0
+fn row_label(row: Row, language: Language) -> &'static str {
+    match row {
+        Row::CheckEvery => tr(language, Msg::RowCheckEvery),
+        Row::StartAtLogin => tr(language, Msg::RowStartAtLogin),
+        Row::ShowCharacter => tr(language, Msg::RowShowCharacter),
+        Row::PetSkin => tr(language, Msg::RowPetSkin),
+        Row::PetSize => tr(language, Msg::RowPetSize),
+        Row::Integrations => tr(language, Msg::RowIntegrations),
+        Row::Done => tr(language, Msg::RowDone),
+        Row::Account => "",
+    }
 }
 
-fn choice_rect(row: Rect) -> Rect {
-    Rect::new(row.right() - 220.0, row.y + 2.0, 220.0, 38.0)
-}
-
-fn switch_rect(row: Rect) -> Rect {
-    Rect::new(row.right() - 48.0, row.y + 5.0, 48.0, 32.0)
+fn choice_value(row: Row, view: &SettingsView, language: Language) -> String {
+    match row {
+        Row::CheckEvery => match view.interval_minutes {
+            Some(1) => "Every minute".to_string(),
+            Some(60) => "Every hour".to_string(),
+            Some(minutes) => format!(
+                "Every {}",
+                stardust_core::i18n::interval_label(language, minutes)
+            ),
+            None => tr(language, Msg::NoInterval).to_string(),
+        },
+        Row::PetSkin => match view.skin {
+            PetSkin::Astronaut => tr(language, Msg::SkinAstronaut),
+            PetSkin::Star => tr(language, Msg::SkinStar),
+        }
+        .to_string(),
+        Row::PetSize => match view.scale {
+            stardust_core::pet::PetScale::X2 => "Medium",
+            stardust_core::pet::PetScale::X3 => "Large",
+        }
+        .to_string(),
+        Row::Integrations => view
+            .panel
+            .as_ref()
+            .and_then(|panel| panel.entries.first())
+            .map_or_else(
+                || "None".to_string(),
+                |entry| entry.kind.label().to_string(),
+            ),
+        _ => String::new(),
+    }
 }
 
 fn paint_error(
@@ -456,32 +617,108 @@ fn paint_error(
     canvas.text(fonts, &text, x, y, style);
 }
 
-fn row_label(row: Row, language: Language) -> &'static str {
-    match row {
-        Row::CheckEvery => tr(language, Msg::RowCheckEvery),
-        Row::StartAtLogin => tr(language, Msg::RowStartAtLogin),
-        Row::ShowCharacter => tr(language, Msg::RowShowCharacter),
-        Row::PetSkin => tr(language, Msg::RowPetSkin),
-        Row::PetSize => tr(language, Msg::RowPetSize),
-        Row::Integrations => tr(language, Msg::RowIntegrations).trim_end_matches('.'),
-        Row::Done => tr(language, Msg::RowDone),
-        Row::Account => "",
+fn row_text_y(canvas: &Canvas<'_>, fonts: &Fonts, y: f32) -> f32 {
+    y + (ROW_H - canvas.line_height(fonts, label_style(canvas.theme))) / 2.0
+}
+
+fn paint_account(
+    canvas: &mut Canvas<'_>,
+    fonts: &Fonts,
+    view: &SettingsView,
+    line: &Line,
+    rect: Rect,
+    scale: f32,
+) {
+    let theme = canvas.theme;
+    let image = crate::sprites::pet_face(view.skin, PetPose::Normal, (48.0 * scale).round() as u32);
+    canvas.image(&image, Rect::new(PAD, 56.0, 48.0, 48.0));
+    if view.signed_in {
+        let strong = TextStyle::new(15.0, theme.text).weight(600);
+        canvas.text(fonts, "Signed in to HelloOrbit", 86.0, 60.0, strong);
+        let host = canvas.fit_text(fonts, &view.server_host, muted_style(theme), 240.0);
+        canvas.text(fonts, &host, 86.0, 82.0, muted_style(theme));
+        let sign_out = TextStyle::new(13.0, theme.text);
+        let label = "Sign out";
+        let width = canvas.text_width(fonts, label, sign_out);
+        let x = rect.right() - width;
+        canvas.text(fonts, label, x, 70.0, sign_out);
+        let underline = 70.0 + canvas.line_height(fonts, sign_out) + 2.0;
+        canvas.stroke_segment((x, underline), (x + width, underline), 1.0, theme.text);
+    } else {
+        let strong = TextStyle::new(15.0, theme.text).weight(600);
+        canvas.text(fonts, "Sign in to get your alerts", 86.0, 60.0, strong);
+        let subtitle = canvas.fit_text(
+            fonts,
+            "Stardust shows what HelloOrbit finds.",
+            muted_style(theme),
+            279.0,
+        );
+        canvas.text(fonts, &subtitle, 86.0, 82.0, muted_style(theme));
+        canvas.button(
+            fonts,
+            Rect::new(PAD, 120.0, CONTENT_W, 44.0),
+            "Sign in",
+            ButtonKind::Primary,
+            false,
+        );
+    }
+    if line.show_focus {
+        canvas.focus_ring(rect.inset(0.0));
     }
 }
 
-fn choice_value(row: Row, view: &SettingsView, language: Language) -> String {
-    match row {
-        Row::CheckEvery => view
-            .interval_minutes
-            .map(|minutes| interval_label(language, minutes))
-            .unwrap_or_else(|| tr(language, Msg::NoInterval).to_string()),
-        Row::PetSkin => match view.skin {
-            PetSkin::Astronaut => tr(language, Msg::SkinAstronaut),
-            PetSkin::Star => tr(language, Msg::SkinStar),
-        }
-        .to_string(),
-        Row::PetSize => format!("{}x", view.scale.factor()),
-        _ => String::new(),
+fn paint_choice_value(
+    canvas: &mut Canvas<'_>,
+    fonts: &Fonts,
+    rect: Rect,
+    row: Row,
+    view: &SettingsView,
+    language: Language,
+) {
+    let value = choice_value(row, view, language);
+    let style = muted_style(canvas.theme);
+    let value = canvas.fit_text(fonts, &value, style, 140.0);
+    let width = canvas.text_width(fonts, &value, style);
+    let x = rect.right() - 16.0 - width;
+    let y = row_text_y(canvas, fonts, rect.y);
+    canvas.text(fonts, &value, x, y, style);
+    if row == Row::Integrations {
+        canvas.chevron(
+            rect.right() - 8.0,
+            rect.y + rect.h / 2.0,
+            1.0,
+            canvas.theme.muted,
+        );
+    } else {
+        canvas.chevron_down(
+            rect.right() - 6.0,
+            rect.y + rect.h / 2.0,
+            canvas.theme.muted,
+        );
+    }
+}
+
+fn paint_switch_row(
+    canvas: &mut Canvas<'_>,
+    fonts: &Fonts,
+    rect: Rect,
+    row: Row,
+    view: &SettingsView,
+    language: Language,
+    line: &Line,
+) {
+    let label = row_label(row, language);
+    let y = row_text_y(canvas, fonts, rect.y);
+    canvas.text(fonts, label, PAD, y, label_style(canvas.theme));
+    let on = match row {
+        Row::StartAtLogin => view.start_at_login,
+        Row::ShowCharacter => view.character_visible,
+        _ => false,
+    };
+    let track = Rect::new(351.0, rect.y + (ROW_H - 22.0) / 2.0, 38.0, 22.0);
+    canvas.switch(track, on, false);
+    if line.show_focus {
+        canvas.focus_ring(rect);
     }
 }
 
@@ -493,139 +730,95 @@ fn paint_main(
     language: Language,
     layout: &SettingsLayout,
     errors: &SettingsErrors,
+    scale: f32,
 ) {
-    let theme = canvas.theme;
-    let (_, height) = canvas.logical_size();
     for (index, line) in lines.iter().enumerate() {
         match line.kind {
-            LineKind::Title => {
-                canvas.text(
-                    fonts,
-                    &line.text,
-                    PAD,
-                    TITLE_Y,
-                    TextStyle::new(26.0, theme.text),
-                );
-            }
-            LineKind::Info if index == 1 => {
-                let style = TextStyle::new(16.0, theme.text);
-                let text = canvas.fit_text(fonts, &line.text, style, LOGICAL_WIDTH - PAD * 2.0);
-                canvas.text(fonts, &text, PAD, 66.0, style);
-            }
-            LineKind::Info if index == 2 => {
-                let style = muted_style(theme);
-                let text = canvas.fit_text(fonts, &line.text, style, LOGICAL_WIDTH - PAD * 2.0);
-                canvas.text(fonts, &text, PAD, 91.0, style);
-            }
+            LineKind::Title | LineKind::Info | LineKind::Hint => {}
             LineKind::Row(row) => {
                 let Some(target) = layout.target_for_line(index) else {
                     continue;
                 };
                 let rect = target.rect;
+                if row == Row::Done {
+                    continue;
+                }
+                if row != Row::Account {
+                    canvas.fill_rect(Rect::new(PAD, rect.y, CONTENT_W, 1.0), canvas.theme.border);
+                }
                 match row {
-                    Row::Done => {
-                        canvas.button(
-                            fonts,
-                            rect,
-                            tr(language, Msg::RowDone),
-                            ButtonKind::Primary,
-                            line.focused,
-                        );
-                    }
-                    Row::Account => {
-                        let style = label_style(theme);
-                        let label = canvas.fit_text(
-                            fonts,
-                            clean(&line.text),
-                            style,
-                            rect.w - 44.0 - ROW_CONTENT_PAD,
-                        );
-                        let y = centered_label_y(canvas, fonts, rect, style);
-                        canvas.text(fonts, &label, rect.x + ROW_CONTENT_PAD, y, style);
-                        canvas.chevron(rect.right() - 15.0, rect.y + rect.h / 2.0, 1.0, theme.text);
-                        if line.focused {
-                            canvas.focus_ring(rect);
-                        }
-                    }
-                    Row::CheckEvery | Row::PetSkin | Row::PetSize => {
-                        let label = row_label(row, language);
-                        let style = label_style(theme);
-                        let choice = choice_rect(rect);
-                        let y = centered_label_y(canvas, fonts, choice, style);
-                        canvas.text(fonts, label, rect.x + ROW_CONTENT_PAD, y, style);
-                        canvas.choice(
-                            fonts,
-                            choice,
-                            &choice_value(row, view, language),
-                            line.focused,
-                        );
-                    }
+                    Row::Account => paint_account(canvas, fonts, view, line, rect, scale),
                     Row::StartAtLogin | Row::ShowCharacter => {
-                        let style = label_style(theme);
-                        let on = if row == Row::StartAtLogin {
-                            view.start_at_login
-                        } else {
-                            view.character_visible
-                        };
-                        let switch = switch_rect(rect);
-                        let y = centered_label_y(canvas, fonts, switch, style);
-                        canvas.text(
-                            fonts,
-                            row_label(row, language),
-                            rect.x + ROW_CONTENT_PAD,
-                            y,
-                            style,
-                        );
-                        canvas.switch(switch, on, line.focused);
+                        paint_switch_row(canvas, fonts, rect, row, view, language, line)
                     }
-                    Row::Integrations => {
-                        let style = label_style(theme);
-                        let y = centered_label_y(canvas, fonts, rect, style);
+                    Row::CheckEvery | Row::PetSkin | Row::PetSize | Row::Integrations => {
+                        let y = row_text_y(canvas, fonts, rect.y);
                         canvas.text(
                             fonts,
                             row_label(row, language),
-                            rect.x + ROW_CONTENT_PAD,
+                            PAD,
                             y,
-                            style,
+                            label_style(canvas.theme),
                         );
-                        let text = tr(language, Msg::Open);
-                        let text_style = muted_style(theme);
-                        let width = canvas.text_width(fonts, text, text_style);
-                        let open_y = centered_label_y(canvas, fonts, rect, text_style);
-                        canvas.text(fonts, text, rect.right() - 30.0 - width, open_y, text_style);
-                        canvas.chevron(
-                            rect.right() - 15.0,
-                            rect.y + rect.h / 2.0,
-                            1.0,
-                            theme.muted,
-                        );
-                        if line.focused {
+                        paint_choice_value(canvas, fonts, rect, row, view, language);
+                        if line.show_focus {
                             canvas.focus_ring(rect);
                         }
                     }
+                    Row::Done => {}
                 }
                 let room = match row {
-                    Row::CheckEvery | Row::PetSkin | Row::PetSize => rect.w - 240.0,
-                    Row::StartAtLogin | Row::ShowCharacter => rect.w - 80.0,
-                    _ => rect.w - 20.0,
+                    Row::StartAtLogin | Row::ShowCharacter => 230.0,
+                    _ => 200.0,
                 };
                 paint_error(
                     canvas,
                     fonts,
                     errors.row_error(row),
                     language,
-                    rect.x,
-                    rect.y + 30.0,
+                    PAD,
+                    rect.y + 31.0,
                     room,
                 );
             }
-            LineKind::Hint => {
-                let text = tr(language, Msg::ChangesSaveHint);
-                let style = muted_style(theme);
-                let fitted = canvas.fit_text(fonts, text, style, 300.0);
-                canvas.text(fonts, &fitted, PAD, height - 40.0, style);
+            LineKind::Panel(_) | LineKind::Choice(_) => {}
+        }
+    }
+
+    // The popup is painted last so it sits above the rows it covers.
+    if let Some(row) = choice_row(lines) {
+        if let Some(anchor) = choice_anchor(lines, &layout.targets, row) {
+            let options: Vec<&Line> = lines
+                .iter()
+                .filter(|line| matches!(line.kind, LineKind::Choice(_)))
+                .collect();
+            let height = options.len() as f32 * 36.0 + 8.0;
+            let mut y = anchor.bottom() + 4.0;
+            let (_, logical_height) = canvas.logical_size();
+            if y + height > logical_height - 8.0 {
+                y = (anchor.y - 4.0 - height).max(TITLE_HEIGHT + 4.0);
             }
-            _ => {}
+            let popup = Rect::new(anchor.right() - 188.0, y, 188.0, height);
+            canvas.rounded(popup, 8.0, canvas.theme.surface);
+            canvas.stroke_round(popup, 8.0, 1.0, canvas.theme.border);
+            for (offset, line) in options.iter().enumerate() {
+                let rect = Rect::new(
+                    popup.x + 4.0,
+                    popup.y + 4.0 + offset as f32 * 36.0,
+                    180.0,
+                    36.0,
+                );
+                let style = if line.focused {
+                    TextStyle::new(14.0, canvas.theme.text).weight(600)
+                } else {
+                    TextStyle::new(14.0, canvas.theme.text)
+                };
+                let text_y = rect.y + (36.0 - canvas.line_height(fonts, style)) / 2.0;
+                canvas.text(fonts, clean(&line.text), rect.x + 10.0, text_y, style);
+                if line.show_focus {
+                    canvas.focus_ring(rect);
+                }
+            }
         }
     }
 }
@@ -641,120 +834,101 @@ fn paint_panel(
 ) {
     let theme = canvas.theme;
     let panel = view.panel.as_ref();
+    let mut y = PANEL_ROW_Y;
+    // With no saved place, the model's two information lines use the same
+    // row rhythm as a real destination. This keeps the note below the empty
+    // state instead of painting it through that state.
+    if panel.is_none_or(|panel| panel.entries.is_empty()) {
+        let info: Vec<&Line> = lines
+            .iter()
+            .filter(|line| line.kind == LineKind::Info)
+            .collect();
+        canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
+        if let Some(line) = info.first() {
+            let text = canvas.fit_text(fonts, &line.text, label_style(theme), CONTENT_W);
+            canvas.text(fonts, &text, PAD, y + 10.0, label_style(theme));
+        }
+        if let Some(line) = info.get(1) {
+            let text = canvas.fit_text(fonts, &line.text, muted_style(theme), CONTENT_W);
+            canvas.text(fonts, &text, PAD, y + 32.0, muted_style(theme));
+        }
+        y += PANEL_ROW_H;
+    }
     for (index, line) in lines.iter().enumerate() {
         match line.kind {
-            LineKind::Title => {
-                canvas.text(
-                    fonts,
-                    &line.text,
-                    PAD,
-                    TITLE_Y,
-                    TextStyle::new(26.0, theme.text),
-                );
-            }
-            LineKind::Info if index == 1 => {
-                let style = muted_style(theme);
-                let wrapped = canvas.wrap_text(fonts, &line.text, style, LOGICAL_WIDTH - PAD * 2.0);
-                for (row, text) in wrapped.iter().take(2).enumerate() {
-                    canvas.text(fonts, text, PAD, 66.0 + row as f32 * 20.0, style);
-                }
-            }
+            LineKind::Title | LineKind::Info | LineKind::Hint => {}
             LineKind::Panel(PanelRow::Toggle(entry_index)) => {
-                let Some(target) = layout.target_for_line(index) else {
-                    continue;
-                };
                 let Some(entry) = panel.and_then(|panel| panel.entries.get(entry_index)) else {
                     continue;
                 };
-                let label = format!("{}: {}", entry.kind.label(), entry.id);
-                let style = label_style(theme);
-                let fitted = canvas.fit_text(fonts, &label, style, target.rect.w - 88.0);
-                let switch = switch_rect(target.rect);
-                let label_y = centered_label_y(canvas, fonts, switch, style);
-                canvas.text(fonts, &fitted, target.rect.x, label_y, style);
-                canvas.switch(switch, entry.on, line.focused);
-                if let Some(error) = errors.integration_error(&entry.id) {
-                    let style = TextStyle::new(PANEL_STATUS_SIZE, theme.text);
-                    let room = target.rect.w - 132.0;
-                    let text = canvas.fit_text(fonts, error.text(language), style, room);
-                    canvas.text(
-                        fonts,
-                        &text,
-                        target.rect.x,
-                        target.rect.y + PANEL_STATUS_Y,
-                        style,
-                    );
-                } else {
-                    let status_style = TextStyle::new(PANEL_STATUS_SIZE, theme.muted);
-                    let room = target.rect.w - 132.0;
-                    let text = canvas.fit_text(fonts, &entry.status, status_style, room);
-                    canvas.text(
-                        fonts,
-                        &text,
-                        target.rect.x,
-                        target.rect.y + PANEL_STATUS_Y,
-                        status_style,
-                    );
+                canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
+                let label = format!("{}, #{}", entry.kind.label(), entry.id);
+                let label = canvas.fit_text(fonts, &label, label_style(theme), 220.0);
+                canvas.text(fonts, &label, PAD, y + 10.0, label_style(theme));
+                let status = errors.integration_error(&entry.id).map_or_else(
+                    || entry.status.clone(),
+                    |error| error.text(language).to_string(),
+                );
+                let status = canvas.fit_text(fonts, &status, muted_style(theme), 220.0);
+                canvas.text(fonts, &status, PAD, y + 32.0, muted_style(theme));
+                let track = Rect::new(351.0, y + 19.0, 38.0, 22.0);
+                canvas.switch(track, entry.on, false);
+                if line.show_focus {
+                    canvas.focus_ring(Rect::new(PAD, y, CONTENT_W, PANEL_ROW_H));
                 }
-                if let Some(host) = &entry.host {
-                    // The destination stays visible on its own line, even when
-                    // the result above it changes.
-                    let host_style = TextStyle::new(PANEL_HOST_SIZE, theme.muted);
-                    let room = target.rect.w - 132.0;
-                    let text = canvas.fit_text(fonts, host, host_style, room);
-                    canvas.text(
-                        fonts,
-                        &text,
-                        target.rect.x,
-                        target.rect.y + PANEL_HOST_Y,
-                        host_style,
-                    );
-                }
+                y += PANEL_ROW_H;
             }
             LineKind::Panel(PanelRow::Test(_)) => {
-                let Some(target) = layout.target_for_line(index) else {
-                    continue;
-                };
-                canvas.button(
-                    fonts,
-                    target.rect,
-                    tr(language, Msg::MenuSendTest),
-                    ButtonKind::Secondary,
-                    line.focused,
-                );
+                if let Some(target) = layout.target_for_line(index) {
+                    canvas.button(
+                        fonts,
+                        target.rect,
+                        tr(language, Msg::MenuSendTest),
+                        ButtonKind::Secondary,
+                        line.show_focus,
+                    );
+                }
             }
             LineKind::Panel(PanelRow::NextPage) => {
-                let Some(target) = layout.target_for_line(index) else {
-                    continue;
-                };
-                canvas.button(
-                    fonts,
-                    target.rect,
-                    clean(&line.text),
-                    ButtonKind::Secondary,
-                    line.focused,
-                );
+                if let Some(target) = layout.target_for_line(index) {
+                    canvas.text(
+                        fonts,
+                        clean(&line.text),
+                        PAD,
+                        target.rect.y + 10.0,
+                        label_style(theme),
+                    );
+                    canvas.chevron(
+                        target.rect.right() - 10.0,
+                        target.rect.y + target.rect.h / 2.0,
+                        1.0,
+                        theme.muted,
+                    );
+                    if line.show_focus {
+                        canvas.focus_ring(target.rect);
+                    }
+                }
+                y += NEXT_PAGE_H;
             }
             LineKind::Panel(PanelRow::Back) => {
-                let Some(target) = layout.target_for_line(index) else {
-                    continue;
-                };
-                canvas.button(
-                    fonts,
-                    target.rect,
-                    tr(language, Msg::RowBack),
-                    ButtonKind::Secondary,
-                    line.focused,
-                );
+                if line.show_focus {
+                    canvas.focus_ring(title_back_rect());
+                }
             }
-            LineKind::Hint => {
-                let style = muted_style(theme);
-                let text = canvas.fit_text(fonts, &line.text, style, 300.0);
-                let (_, height) = canvas.logical_size();
-                canvas.text(fonts, &text, PAD, height - 40.0, style);
-            }
-            _ => {}
+            LineKind::Panel(PanelRow::Accept | PanelRow::Cancel) => {}
+            LineKind::Choice(_) | LineKind::Row(_) => {}
         }
+    }
+    let note_y = y + 1.0 + 16.0;
+    let note = canvas.wrap_text(fonts, PRIVACY_NOTE, muted_style(theme), CONTENT_W);
+    for (index, text) in note.iter().enumerate() {
+        canvas.text(
+            fonts,
+            text,
+            PAD,
+            note_y + index as f32 * NOTE_LINE_H,
+            muted_style(theme),
+        );
     }
 }
 
@@ -766,28 +940,24 @@ fn paint_consent(
     layout: &SettingsLayout,
 ) {
     let theme = canvas.theme;
-    let mut y = 72.0;
+    let mut y = TITLE_HEIGHT + 12.0;
     for (index, line) in lines.iter().enumerate() {
         match line.kind {
             LineKind::Title => {
-                canvas.text(
-                    fonts,
-                    &line.text,
-                    PAD,
-                    TITLE_Y,
-                    TextStyle::new(25.0, theme.text),
-                );
-            }
-            LineKind::Info => {
-                let style = if y < 100.0 {
-                    label_style(theme)
-                } else {
-                    muted_style(theme)
-                };
-                let wrapped = canvas.wrap_text(fonts, &line.text, style, LOGICAL_WIDTH - PAD * 2.0);
+                let style = TextStyle::new(20.0, theme.text).weight(600);
+                let wrapped = canvas.wrap_text(fonts, &line.text, style, CONTENT_W);
                 for text in &wrapped {
                     canvas.text(fonts, text, PAD, y, style);
-                    y += 22.0;
+                    y += 26.0;
+                }
+                y += 12.0;
+            }
+            LineKind::Info => {
+                let style = TextStyle::new(14.0, theme.text);
+                let wrapped = canvas.wrap_text(fonts, &line.text, style, CONTENT_W);
+                for text in &wrapped {
+                    canvas.text(fonts, text, PAD, y, style);
+                    y += NOTE_LINE_H;
                 }
             }
             LineKind::Panel(PanelRow::Accept) => {
@@ -797,7 +967,7 @@ fn paint_consent(
                         target.rect,
                         tr(language, Msg::ConsentAccept),
                         ButtonKind::Primary,
-                        line.focused,
+                        line.show_focus,
                     );
                 }
             }
@@ -813,15 +983,9 @@ fn paint_consent(
                         target.rect,
                         tr(language, Msg::ConsentCancel),
                         kind,
-                        line.focused,
+                        line.show_focus,
                     );
                 }
-            }
-            LineKind::Hint => {
-                let style = muted_style(theme);
-                let text = canvas.fit_text(fonts, &line.text, style, 300.0);
-                let (_, height) = canvas.logical_size();
-                canvas.text(fonts, &text, PAD, height - 40.0, style);
             }
             _ => {}
         }
@@ -847,36 +1011,423 @@ pub fn paint_settings(
     );
     let layout = layout_settings_with_fonts(lines, logical_width, logical_height, language, fonts);
     let mut canvas = Canvas::new(pixels, width, height, scale, theme);
-    canvas.clear();
-    match screen_of(lines) {
-        Screen::Main => paint_main(&mut canvas, fonts, lines, view, language, &layout, errors),
+    canvas.clear_window();
+    let screen = screen_of(lines);
+    let title = match screen {
+        Screen::Main => "Settings",
+        Screen::Panel | Screen::Consent => "Send alerts to",
+    };
+    let _ = paint_title_bar(&mut canvas, fonts, title, screen == Screen::Panel);
+    match screen {
+        Screen::Main => paint_main(
+            &mut canvas,
+            fonts,
+            lines,
+            view,
+            language,
+            &layout,
+            errors,
+            scale,
+        ),
         Screen::Panel => paint_panel(&mut canvas, fonts, lines, view, language, &layout, errors),
         Screen::Consent => paint_consent(&mut canvas, fonts, lines, language, &layout),
     }
     layout
 }
-
 #[cfg(test)]
 mod tests {
     use super::{
         layout_settings, layout_settings_with_fonts, logical_height_with_fonts, paint_settings,
-        SettingsErrors, LOGICAL_HEIGHT, LOGICAL_WIDTH, MIN_LOGICAL_HEIGHT,
+        SettingsErrors, TargetKind, LOGICAL_HEIGHT, LOGICAL_WIDTH,
     };
-    use crate::ui::{Canvas, Fonts, TextStyle, DARK, LIGHT};
+    use crate::ui::{contrast_ratio, Fonts, DARK, LIGHT};
     use stardust_core::i18n::Language;
     use stardust_core::integrations::IntegrationKind;
     use stardust_core::pet::{PetScale, PetSkin};
     use stardust_core::settings::{
-        Key, LineKind, PanelEntry, PanelRow, PanelView, Row, SettingsAction, SettingsModel,
-        SettingsView, SignInStage,
+        Key, LineKind, PanelEntry, PanelRow, PanelView, Row, SettingsModel, SettingsView,
+        SignInStage,
     };
+
+    fn entry(id: &str, kind: IntegrationKind, on: bool, status: &str) -> PanelEntry {
+        PanelEntry {
+            id: id.to_string(),
+            kind,
+            on,
+            host: Some("hooks.example".to_string()),
+            status: status.to_string(),
+            needs_consent: false,
+            waiting_for_consent: false,
+        }
+    }
 
     fn view() -> SettingsView {
         SettingsView {
-            signed_in: false,
+            signed_in: true,
             sign_in: SignInStage::Idle,
             session_expiry: None,
-            interval_minutes: Some(30),
+            interval_minutes: Some(60),
+            start_at_login: true,
+            start_at_login_available: true,
+            character_visible: true,
+            skin: PetSkin::Astronaut,
+            scale: PetScale::X2,
+            server_host: "helloorbit.app".to_string(),
+            panel: Some(PanelView {
+                entries: vec![entry(
+                    "ops",
+                    IntegrationKind::SlackIncoming,
+                    true,
+                    "Test sent",
+                )],
+            }),
+        }
+    }
+
+    fn target(layout: &super::SettingsLayout, lines: &[super::Line], row: Row) -> super::Target {
+        let index = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Row(row))
+            .unwrap();
+        layout.target_for_line(index).unwrap()
+    }
+
+    #[test]
+    fn the_main_pages_match_the_approved_frame_and_rows() {
+        let fonts = Fonts::new();
+        let view = view();
+        let model = SettingsModel::new(false);
+        let lines = model.lines(&view, Language::English);
+        assert_eq!(logical_height_with_fonts(&lines, &fonts), 436.0);
+        assert_eq!(super::physical_size(1.0), (413, 436));
+        assert_eq!(super::physical_size(2.0), (826, 872));
+        let layout =
+            layout_settings_with_fonts(&lines, LOGICAL_WIDTH, 436.0, Language::English, &fonts);
+        let account = target(&layout, &lines, Row::Account).rect;
+        assert_eq!(
+            (account.x, account.y, account.w, account.h),
+            (24.0, 52.0, 365.0, 72.0)
+        );
+        let rows = [
+            (Row::CheckEvery, 124.0),
+            (Row::StartAtLogin, 172.0),
+            (Row::ShowCharacter, 220.0),
+            (Row::PetSkin, 268.0),
+            (Row::PetSize, 316.0),
+            (Row::Integrations, 364.0),
+        ];
+        for (row, y) in rows {
+            let rect = target(&layout, &lines, row).rect;
+            assert_eq!((rect.x, rect.y, rect.w, rect.h), (24.0, y, 365.0, 48.0));
+        }
+        assert!(!lines
+            .iter()
+            .any(|line| line.kind == LineKind::Row(Row::Done)));
+        assert_eq!(layout.primary_count(), 0);
+        assert_eq!(layout.close, Some(super::title_close_rect()));
+        assert_eq!(layout.back, None);
+
+        let mut signed_out = view.clone();
+        signed_out.signed_in = false;
+        signed_out.panel = Some(PanelView::default());
+        let lines = model.lines(&signed_out, Language::English);
+        assert_eq!(logical_height_with_fonts(&lines, &fonts), 404.0);
+        let layout = layout_settings(&lines, LOGICAL_WIDTH, 404.0, Language::English);
+        let account = target(&layout, &lines, Row::Account).rect;
+        assert_eq!((account.y, account.h), (52.0, 136.0));
+        assert_eq!(target(&layout, &lines, Row::StartAtLogin).rect.y, 188.0);
+        assert_eq!(target(&layout, &lines, Row::PetSize).rect.y, 332.0);
+        assert!(!lines
+            .iter()
+            .any(|line| line.kind == LineKind::Row(Row::CheckEvery)));
+        assert!(!lines
+            .iter()
+            .any(|line| line.kind == LineKind::Row(Row::Integrations)));
+        assert_eq!(layout.primary_count(), 1);
+    }
+
+    #[test]
+    fn choice_rows_open_a_small_list_instead_of_stepper_buttons() {
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        model.handle_key(Key::Down, &view);
+        assert_eq!(
+            model.handle_key(Key::Activate, &view),
+            stardust_core::settings::SettingsAction::Moved
+        );
+        let lines = model.lines(&view, Language::English);
+        let layout = layout_settings(&lines, LOGICAL_WIDTH, 436.0, Language::English);
+        let choices: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| matches!(line.kind, LineKind::Choice(_)))
+            .map(|(index, line)| (index, line))
+            .collect();
+        assert_eq!(choices.len(), 3);
+        assert!(choices.iter().all(|(_, line)| line.text != "2x"));
+        for (index, _) in choices {
+            let target = layout.target_for_line(index).unwrap();
+            assert_eq!(target.kind, TargetKind::Choice);
+            assert_eq!(target.rect.h, 36.0);
+        }
+        let anchor = target(&layout, &lines, Row::CheckEvery).rect;
+        let first = layout
+            .targets
+            .iter()
+            .find(|target| target.kind == TargetKind::Choice && target.rect.h == 36.0)
+            .unwrap()
+            .rect;
+        assert!(
+            first.y >= anchor.bottom(),
+            "anchor={anchor:?} first={first:?}"
+        );
+        assert!(!model.lines(&view, Language::English).is_empty());
+    }
+
+    #[test]
+    fn the_panel_has_back_send_test_and_toggle_targets() {
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        model.open_panel();
+        let lines = model.lines(&view, Language::English);
+        let fonts = Fonts::new();
+        let height = logical_height_with_fonts(&lines, &fonts);
+        assert_eq!(height, 193.0);
+        let layout =
+            layout_settings_with_fonts(&lines, LOGICAL_WIDTH, height, Language::English, &fonts);
+        assert_eq!(layout.back, Some(super::title_back_rect()));
+        assert_eq!(layout.primary_count(), 0);
+        for kind in [PanelRow::Toggle(0), PanelRow::Test(0), PanelRow::Back] {
+            let index = lines
+                .iter()
+                .position(|line| line.kind == LineKind::Panel(kind))
+                .unwrap();
+            let target = layout.target_for_line(index).unwrap();
+            assert!(target.rect.w >= 32.0 && target.rect.h >= 32.0, "{kind:?}");
+        }
+        let test = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Panel(PanelRow::Test(0)))
+            .and_then(|index| layout.target_for_line(index))
+            .unwrap();
+        assert_eq!((test.rect.y, test.rect.h), (66.0, 32.0));
+        assert!(super::PRIVACY_NOTE.ends_with('.'));
+        assert!(super::PRIVACY_NOTE.contains("severity"));
+        assert!(super::PRIVACY_NOTE.contains("delivery data"));
+        assert_eq!(super::note_line_count(Some(&fonts)), 2.0);
+    }
+
+    #[test]
+    fn an_empty_panel_still_fits_its_note_and_a_failed_test_keeps_targets() {
+        let fonts = Fonts::new();
+        let mut view = view();
+        view.panel = Some(PanelView::default());
+        let mut model = SettingsModel::new(false);
+        model.open_panel();
+        let lines = model.lines(&view, Language::English);
+        let height = logical_height_with_fonts(&lines, &fonts);
+        assert_eq!(height, 193.0);
+        let _plain_layout =
+            layout_settings_with_fonts(&lines, LOGICAL_WIDTH, height, Language::English, &fonts);
+        assert!(!lines
+            .iter()
+            .any(|line| matches!(line.kind, LineKind::Panel(PanelRow::Toggle(_)))));
+        let empty_info = lines
+            .iter()
+            .filter(|line| line.kind == LineKind::Info)
+            .count();
+        assert_eq!(empty_info, 2, "the empty state has its heading and hint");
+        let mut empty_pixels = vec![0; (413 * height as u32) as usize];
+        paint_settings(
+            &mut empty_pixels,
+            413,
+            height as u32,
+            1.0,
+            LIGHT,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+        );
+        let no_info: Vec<_> = lines
+            .iter()
+            .filter(|line| line.kind != LineKind::Info)
+            .cloned()
+            .collect();
+        let mut without_empty_copy = vec![0; (413 * height as u32) as usize];
+        paint_settings(
+            &mut without_empty_copy,
+            413,
+            height as u32,
+            1.0,
+            LIGHT,
+            &fonts,
+            &no_info,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+        );
+        assert_ne!(
+            empty_pixels, without_empty_copy,
+            "the empty state draws its two information lines"
+        );
+
+        let mut failed = view.clone();
+        failed.panel = Some(PanelView {
+            entries: vec![entry(
+                "ops",
+                IntegrationKind::SlackIncoming,
+                true,
+                "Test did not go through",
+            )],
+        });
+        let mut errors = SettingsErrors::default();
+        errors.set_integration("ops", super::InlineError::Save);
+        let failed_lines = model.lines(&failed, Language::English);
+        let mut plain_pixels = vec![0; (413 * height as u32) as usize];
+        let plain = paint_settings(
+            &mut plain_pixels,
+            413,
+            height as u32,
+            1.0,
+            LIGHT,
+            &fonts,
+            &failed_lines,
+            &failed,
+            Language::English,
+            &SettingsErrors::default(),
+        );
+        let mut failed_pixels = vec![0; (413 * height as u32) as usize];
+        let failed_layout = paint_settings(
+            &mut failed_pixels,
+            413,
+            height as u32,
+            1.0,
+            LIGHT,
+            &fonts,
+            &failed_lines,
+            &failed,
+            Language::English,
+            &errors,
+        );
+        assert_eq!(failed_layout.targets, plain.targets);
+        assert_ne!(failed_pixels, plain_pixels);
+    }
+
+    #[test]
+    fn focus_is_drawn_only_after_keyboard_input() {
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        assert!(model
+            .lines(&view, Language::English)
+            .iter()
+            .all(|line| !line.show_focus));
+        model.handle_key(Key::Tab, &view);
+        let keyboard = model.lines(&view, Language::English);
+        assert_eq!(keyboard.iter().filter(|line| line.show_focus).count(), 1);
+        let index = keyboard
+            .iter()
+            .position(|line| line.kind == LineKind::Row(Row::StartAtLogin))
+            .unwrap();
+        model.click(index, &view);
+        assert!(model
+            .lines(&view, Language::English)
+            .iter()
+            .all(|line| !line.show_focus));
+    }
+
+    #[test]
+    fn all_text_roles_meet_aa_contrast_in_both_themes() {
+        for (name, theme) in [("light", LIGHT), ("dark", DARK)] {
+            for (role, color) in [
+                ("body", theme.text),
+                ("quiet", theme.muted),
+                ("button", theme.primary_text),
+            ] {
+                let background = if role == "button" {
+                    theme.primary
+                } else {
+                    theme.background
+                };
+                let ratio = contrast_ratio(color, background);
+                assert!(ratio >= 4.5, "{name} {role} contrast is {ratio:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn every_control_stays_inside_the_window_at_two_hundred_percent() {
+        let fonts = Fonts::new();
+        let view = view();
+        let model = SettingsModel::new(false);
+        let lines = model.lines(&view, Language::English);
+        let (width, height) = super::physical_size_for(2.0, 436.0);
+        let mut pixels = vec![0; (width * height) as usize];
+        let layout = paint_settings(
+            &mut pixels,
+            width,
+            height,
+            2.0,
+            DARK,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+        );
+        assert!(pixels.contains(&DARK.background));
+        assert!(pixels.contains(&DARK.text));
+        assert!(layout
+            .targets
+            .iter()
+            .all(|target| target.rect.right() <= LOGICAL_WIDTH && target.rect.bottom() <= 436.0));
+        assert!(layout
+            .targets
+            .iter()
+            .all(|target| target.rect.w >= 32.0 && target.rect.h >= 32.0));
+        assert_eq!(LOGICAL_HEIGHT, 436.0);
+    }
+
+    #[test]
+    fn privacy_note_is_one_short_true_sentence() {
+        let note = super::PRIVACY_NOTE;
+        assert_eq!(
+            note,
+            "Each alert sends its title, severity, time, a HelloOrbit link, and destination-specific delivery data."
+        );
+        assert_eq!(note.matches('.').count(), 1);
+    }
+}
+#[cfg(test)]
+mod original_coverage_tests {
+    use super::*;
+    use crate::ui::{Canvas, Fonts, TextStyle, DARK, LIGHT};
+    use stardust_core::integrations::IntegrationKind;
+    use stardust_core::pet::PetScale;
+    use stardust_core::settings::{
+        Key, LineKind, PanelEntry, PanelRow, PanelView, SettingsAction, SettingsModel,
+        SettingsView, SignInStage,
+    };
+
+    fn entry(id: &str, kind: IntegrationKind, on: bool, status: &str) -> PanelEntry {
+        PanelEntry {
+            id: id.to_string(),
+            kind,
+            on,
+            host: Some("hooks.example".to_string()),
+            status: status.to_string(),
+            needs_consent: false,
+            waiting_for_consent: false,
+        }
+    }
+
+    fn view() -> SettingsView {
+        SettingsView {
+            signed_in: true,
+            sign_in: SignInStage::Idle,
+            session_expiry: None,
+            interval_minutes: Some(60),
             start_at_login: true,
             start_at_login_available: true,
             character_visible: true,
@@ -885,49 +1436,28 @@ mod tests {
             server_host: "helloorbit.app".to_string(),
             panel: Some(PanelView {
                 entries: vec![
-                    PanelEntry {
-                        id: "ops".to_string(),
-                        kind: IntegrationKind::SlackIncoming,
-                        on: true,
-                        host: Some("hooks.slack.com".to_string()),
-                        status: "Delivered".to_string(),
-                        needs_consent: false,
-                        waiting_for_consent: false,
-                    },
-                    PanelEntry {
-                        id: "pager".to_string(),
-                        kind: IntegrationKind::PagerDuty,
-                        on: false,
-                        host: Some("events.pagerduty.com".to_string()),
-                        status: "No test sent yet.".to_string(),
-                        needs_consent: false,
-                        waiting_for_consent: false,
-                    },
-                    PanelEntry {
-                        id: "chat".to_string(),
-                        kind: IntegrationKind::TeamsIncoming,
-                        on: true,
-                        host: Some("example.webhook.office.com".to_string()),
-                        status: "Delivered".to_string(),
-                        needs_consent: false,
-                        waiting_for_consent: false,
-                    },
-                    PanelEntry {
-                        id: "hooks".to_string(),
-                        kind: IntegrationKind::GenericJson,
-                        on: false,
-                        host: Some("example.com".to_string()),
-                        status: "No test sent yet.".to_string(),
-                        needs_consent: false,
-                        waiting_for_consent: false,
-                    },
+                    entry("ops", IntegrationKind::SlackIncoming, true, "Delivered"),
+                    entry(
+                        "pager",
+                        IntegrationKind::PagerDuty,
+                        false,
+                        "No test sent yet.",
+                    ),
                 ],
             }),
         }
     }
 
+    fn target(layout: &SettingsLayout, lines: &[Line], row: Row) -> Target {
+        let index = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Row(row))
+            .unwrap();
+        layout.target_for_line(index).unwrap()
+    }
+
     #[test]
-    fn every_main_control_has_one_hit_target_and_only_done_is_primary() {
+    fn every_main_control_has_one_hit_target_and_only_the_drawn_actions_are_primary() {
         let view = view();
         let model = SettingsModel::new(false);
         let lines = model.lines(&view, Language::English);
@@ -940,7 +1470,6 @@ mod tests {
             Row::PetSkin,
             Row::PetSize,
             Row::Integrations,
-            Row::Done,
         ] {
             let index = lines
                 .iter()
@@ -950,46 +1479,52 @@ mod tests {
             assert!(target.rect.w >= 32.0 && target.rect.h >= 32.0, "{row:?}");
             assert_eq!(
                 layout.hit(target.rect.x + 2.0, target.rect.y + 2.0),
-                Some(index)
+                Some(index),
+                "{row:?}"
             );
         }
-        assert_eq!(layout.primary_count(), 1);
-        assert_eq!(
-            layout.targets.last().unwrap().kind,
-            super::TargetKind::Primary
-        );
+        assert!(!lines
+            .iter()
+            .any(|line| line.kind == LineKind::Row(Row::Done)));
+        assert_eq!(layout.primary_count(), 0);
+
+        let mut signed_out = view;
+        signed_out.signed_in = false;
+        signed_out.panel = Some(PanelView::default());
+        let lines = model.lines(&signed_out, Language::English);
+        let layout = layout_settings(&lines, LOGICAL_WIDTH, 404.0, Language::English);
+        assert_eq!(layout.primary_count(), 1, "one black Sign in button");
     }
 
     #[test]
-    fn account_focus_has_a_gap_and_toggles_align_with_choice_edges() {
+    fn account_toggles_choices_and_rows_keep_the_drawn_edges() {
         let view = view();
         let model = SettingsModel::new(false);
         let lines = model.lines(&view, Language::English);
         let layout = layout_settings(&lines, LOGICAL_WIDTH, LOGICAL_HEIGHT, Language::English);
-        let target = |row| {
-            let index = lines
-                .iter()
-                .position(|line| line.kind == LineKind::Row(row))
-                .unwrap();
-            layout.target_for_line(index).unwrap().rect
-        };
-        let account = target(Row::Account);
-        let check = target(Row::CheckEvery);
-        assert!(check.y - account.bottom() >= super::ACCOUNT_GAP);
-
-        let choice_right = super::choice_rect(target(Row::PetSize)).right();
+        let account = target(&layout, &lines, Row::Account).rect;
+        let check = target(&layout, &lines, Row::CheckEvery).rect;
+        assert_eq!(check.y, account.bottom());
         for row in [Row::StartAtLogin, Row::ShowCharacter] {
-            assert_eq!(super::switch_rect(target(row)).right(), choice_right);
+            let rect = target(&layout, &lines, row).rect;
+            assert_eq!(rect.right(), 389.0);
+            assert_eq!(rect.h, 48.0);
         }
+        assert_eq!(
+            super::choice_anchor(&lines, &layout.targets, Row::PetSize)
+                .unwrap()
+                .right(),
+            389.0
+        );
     }
 
     #[test]
-    fn the_panel_has_switch_test_next_and_back_targets() {
+    fn the_panel_has_switch_test_next_and_back_targets_even_for_an_off_entry() {
         let view = view();
         let mut model = SettingsModel::new(false);
         model.open_panel();
         let lines = model.lines(&view, Language::English);
-        let layout = layout_settings(&lines, LOGICAL_WIDTH, LOGICAL_HEIGHT, Language::English);
+        let layout = layout_settings(&lines, LOGICAL_WIDTH, 253.0, Language::English);
         assert!(lines
             .iter()
             .any(|line| matches!(line.kind, LineKind::Panel(PanelRow::Test(_)))));
@@ -997,7 +1532,7 @@ mod tests {
             PanelRow::Toggle(0),
             PanelRow::Test(0),
             PanelRow::Toggle(1),
-            PanelRow::NextPage,
+            PanelRow::Test(1),
             PanelRow::Back,
         ] {
             let index = lines
@@ -1008,12 +1543,45 @@ mod tests {
             assert!(target.rect.w >= 32.0 && target.rect.h >= 32.0, "{kind:?}");
         }
         assert_eq!(layout.primary_count(), 0);
+
+        let mut paged = view.clone();
+        paged.panel = Some(PanelView {
+            entries: (0..5)
+                .map(|index| {
+                    entry(
+                        &format!("place-{index}"),
+                        IntegrationKind::SlackIncoming,
+                        true,
+                        "Delivered",
+                    )
+                })
+                .collect(),
+        });
+        let mut model = SettingsModel::new(false);
+        model.open_panel();
+        let lines = model.lines(&paged, Language::English);
+        let next = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Panel(PanelRow::NextPage))
+            .expect("a second page gets one Next page row");
+        let height = logical_height_with_fonts(&lines, &Fonts::new());
+        let layout = layout_settings_with_fonts(
+            &lines,
+            LOGICAL_WIDTH,
+            height,
+            Language::English,
+            &Fonts::new(),
+        );
+        let target = layout.target_for_line(next).unwrap();
+        assert!(target.rect.w >= 32.0 && target.rect.h >= 32.0);
+        assert!(target.rect.bottom() <= height);
         let back = lines
             .iter()
             .position(|line| line.kind == LineKind::Panel(PanelRow::Back))
             .and_then(|index| layout.target_for_line(index))
             .unwrap();
         assert_eq!(back.kind, super::TargetKind::Secondary);
+        assert_eq!(layout.back, Some(super::title_back_rect()));
     }
 
     #[test]
@@ -1052,13 +1620,11 @@ mod tests {
         let fonts = Fonts::new();
         let mut pixel = [0u32; 1];
         let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
-        let status = canvas.line_height(
-            &fonts,
-            TextStyle::new(super::PANEL_STATUS_SIZE, LIGHT.muted),
-        );
-        let host = canvas.line_height(&fonts, TextStyle::new(super::PANEL_HOST_SIZE, LIGHT.muted));
-        assert!(super::PANEL_STATUS_Y + status <= super::PANEL_HOST_Y);
-        assert!(super::PANEL_HOST_Y + host <= 76.0);
+        let status = canvas.line_height(&fonts, TextStyle::new(13.0, LIGHT.muted));
+        let host = canvas.line_height(&fonts, TextStyle::new(13.0, LIGHT.muted));
+        assert!(10.0 + status <= 32.0);
+        assert!(32.0 + host <= PANEL_ROW_H - 8.0);
+        assert_eq!(PANEL_ROW_H, 60.0);
     }
 
     #[test]
@@ -1069,14 +1635,6 @@ mod tests {
         let main = model.lines(&view, Language::English);
         let main_height = logical_height_with_fonts(&main, &fonts);
         assert_eq!(main_height, LOGICAL_HEIGHT);
-
-        let mut signed_in = view.clone();
-        signed_in.signed_in = true;
-        assert_eq!(
-            logical_height_with_fonts(&model.lines(&signed_in, Language::English), &fonts),
-            main_height,
-            "signing in changes the account text, not the page height"
-        );
         let main_layout = layout_settings_with_fonts(
             &main,
             LOGICAL_WIDTH,
@@ -1104,19 +1662,8 @@ mod tests {
         assert!(panel_layout
             .targets
             .iter()
+            .filter(|target| target.kind != TargetKind::Secondary)
             .all(|target| target.rect.bottom() <= panel_height - 24.0));
-        let next = panel
-            .iter()
-            .position(|line| line.kind == LineKind::Panel(PanelRow::NextPage))
-            .and_then(|index| panel_layout.target_for_line(index))
-            .unwrap();
-        let back = panel
-            .iter()
-            .position(|line| line.kind == LineKind::Panel(PanelRow::Back))
-            .and_then(|index| panel_layout.target_for_line(index))
-            .unwrap();
-        assert!(next.rect.bottom() <= back.rect.y);
-        assert_eq!(back.rect.bottom(), panel_height - 24.0);
 
         let mut consent_view = view.clone();
         let entry = &mut consent_view.panel.as_mut().unwrap().entries[0];
@@ -1126,7 +1673,7 @@ mod tests {
         consent_model.open_panel();
         assert_eq!(
             consent_model.handle_key(Key::Activate, &consent_view),
-            stardust_core::settings::SettingsAction::Moved
+            SettingsAction::Moved
         );
         let consent = consent_model.lines(&consent_view, Language::English);
         assert!(consent
@@ -1134,7 +1681,6 @@ mod tests {
             .any(|line| line.kind == LineKind::Panel(PanelRow::Accept)));
         let consent_height = logical_height_with_fonts(&consent, &fonts);
         assert!(consent_height >= MIN_LOGICAL_HEIGHT);
-        assert!(consent_height < panel_height);
         let consent_layout = layout_settings_with_fonts(
             &consent,
             LOGICAL_WIDTH,
@@ -1142,16 +1688,10 @@ mod tests {
             Language::English,
             &fonts,
         );
-        let accept = consent
-            .iter()
-            .position(|line| line.kind == LineKind::Panel(PanelRow::Accept))
-            .and_then(|index| consent_layout.target_for_line(index))
-            .unwrap();
-        assert_eq!(accept.rect.bottom() + 12.0, consent_height - 40.0);
         assert!(consent_layout
             .targets
             .iter()
-            .all(|target| target.rect.bottom() <= consent_height - 52.0));
+            .all(|target| target.rect.bottom() <= consent_height - 12.0));
         consent_model.handle_key(Key::Down, &consent_view);
         assert_eq!(
             logical_height_with_fonts(
@@ -1161,36 +1701,6 @@ mod tests {
             consent_height,
             "moving consent focus cannot resize the page"
         );
-    }
-
-    #[test]
-    fn painting_at_200_percent_uses_real_scale_and_stays_in_the_window() {
-        let fonts = Fonts::new();
-        let view = view();
-        let model = SettingsModel::new(false);
-        let lines = model.lines(&view, Language::English);
-        let scale = 2.0;
-        let (width, height) = super::physical_size(scale);
-        let mut pixels = vec![0; (width * height) as usize];
-        let layout = paint_settings(
-            &mut pixels,
-            width,
-            height,
-            scale,
-            LIGHT,
-            &fonts,
-            &lines,
-            &view,
-            Language::English,
-            &SettingsErrors::default(),
-        );
-        assert!(pixels.contains(&LIGHT.background));
-        assert!(pixels.contains(&LIGHT.text));
-        assert!(layout
-            .targets
-            .iter()
-            .all(|target| target.rect.right() <= LOGICAL_WIDTH
-                && target.rect.bottom() <= LOGICAL_HEIGHT));
     }
 
     #[test]
@@ -1215,11 +1725,11 @@ mod tests {
         );
 
         for (row, error) in [
-            (Row::CheckEvery, super::InlineError::Save),
-            (Row::StartAtLogin, super::InlineError::StartAtLogin),
-            (Row::ShowCharacter, super::InlineError::Save),
-            (Row::PetSkin, super::InlineError::Save),
-            (Row::PetSize, super::InlineError::Save),
+            (Row::CheckEvery, InlineError::Save),
+            (Row::StartAtLogin, InlineError::StartAtLogin),
+            (Row::ShowCharacter, InlineError::Save),
+            (Row::PetSkin, InlineError::Save),
+            (Row::PetSize, InlineError::Save),
         ] {
             let mut errors = SettingsErrors::default();
             errors.set_row(row, error);
@@ -1248,11 +1758,11 @@ mod tests {
         let mut model = SettingsModel::new(false);
         model.open_panel();
         let lines = model.lines(&view, Language::English);
-        let (width, height) = super::physical_size(1.0);
-        let mut plain = vec![0; (width * height) as usize];
+        let height = logical_height_with_fonts(&lines, &fonts) as u32;
+        let mut plain = vec![0; (413 * height) as usize];
         let plain_layout = paint_settings(
             &mut plain,
-            width,
+            413,
             height,
             1.0,
             LIGHT,
@@ -1263,11 +1773,11 @@ mod tests {
             &SettingsErrors::default(),
         );
         let mut errors = SettingsErrors::default();
-        errors.set_integration("ops", super::InlineError::Save);
-        let mut pixels = vec![0; (width * height) as usize];
+        errors.set_integration("ops", InlineError::Save);
+        let mut pixels = vec![0; (413 * height) as usize];
         let layout = paint_settings(
             &mut pixels,
-            width,
+            413,
             height,
             1.0,
             LIGHT,
@@ -1282,21 +1792,11 @@ mod tests {
     }
 
     #[test]
-    fn expiry_key_hints_and_save_hint_meet_aa_contrast_in_both_themes() {
+    fn quiet_text_and_the_dark_canvas_meet_the_same_contrast_rules() {
         for (theme_name, theme) in [("light", LIGHT), ("dark", DARK)] {
-            for (role, style) in [
-                ("expiry", super::muted_style(theme)),
-                ("key hint", super::muted_style(theme)),
-                ("changes save hint", super::muted_style(theme)),
-            ] {
-                let ratio = crate::ui::contrast_ratio(style.color, theme.background);
-                assert!(ratio >= 4.5, "{theme_name} {role} contrast is {ratio:.2}:1");
-            }
+            let ratio = crate::ui::contrast_ratio(muted_style(theme).color, theme.background);
+            assert!(ratio >= 4.5, "{theme_name} quiet contrast is {ratio:.2}:1");
         }
-    }
-
-    #[test]
-    fn dark_theme_is_used_by_the_canvas() {
         let fonts = Fonts::new();
         let view = view();
         let model = SettingsModel::new(false);
