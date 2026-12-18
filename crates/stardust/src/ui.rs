@@ -6,6 +6,12 @@
 //! device size rather than scaled up from a bitmap.
 
 use ab_glyph::{point, Font, FontRef, ScaleFont, VariableFont};
+use stardust_core::a11y::{
+    DARK_BACKGROUND, DARK_CONTROL_BORDER, DARK_DIVIDER, DARK_FOCUS_RING, DARK_HEADING, DARK_MUTED,
+    DARK_PRIMARY_FILL, DARK_PRIMARY_TEXT, DARK_ROW_TEXT, LIGHT_BACKGROUND, LIGHT_CONTROL_BORDER,
+    LIGHT_DIVIDER, LIGHT_FOCUS_RING, LIGHT_HEADING, LIGHT_MUTED, LIGHT_PRIMARY_FILL,
+    LIGHT_PRIMARY_TEXT, LIGHT_ROW_TEXT,
+};
 
 /// Shared frame geometry for every settings and sign-in window.
 pub const WINDOW_WIDTH: f32 = 413.0;
@@ -17,6 +23,7 @@ pub const MIN_TARGET: f32 = 32.0;
 pub struct Theme {
     pub background: u32,
     pub surface: u32,
+    pub heading: u32,
     pub text: u32,
     pub muted: u32,
     pub border: u32,
@@ -27,27 +34,30 @@ pub struct Theme {
 }
 
 pub const LIGHT: Theme = Theme {
-    background: 0x00FF_F8E7,
-    surface: 0x00FF_FDF6,
-    text: 0x0015_171A,
-    muted: 0x0069_645A,
-    border: 0x00E6_DCC6,
-    primary: 0x0015_171A,
-    primary_text: 0x00FF_F8E7,
-    focus: 0x0015_171A,
-    switch_off_border: 0x00CF_C4AD,
+    background: LIGHT_BACKGROUND,
+    // Menus use the window background, not a separate lighter surface.
+    surface: LIGHT_BACKGROUND,
+    heading: LIGHT_HEADING,
+    text: LIGHT_ROW_TEXT,
+    muted: LIGHT_MUTED,
+    border: LIGHT_DIVIDER,
+    primary: LIGHT_PRIMARY_FILL,
+    primary_text: LIGHT_PRIMARY_TEXT,
+    focus: LIGHT_FOCUS_RING,
+    switch_off_border: LIGHT_CONTROL_BORDER,
 };
 
 pub const DARK: Theme = Theme {
-    background: 0x0015_171A,
-    surface: 0x001E_2125,
-    text: 0x00F6_EFDF,
-    muted: 0x00A9_A499,
-    border: 0x002C_2F34,
-    primary: 0x00F6_EFDF,
-    primary_text: 0x0015_171A,
-    focus: 0x00F6_EFDF,
-    switch_off_border: 0x004A_4E55,
+    background: DARK_BACKGROUND,
+    surface: DARK_BACKGROUND,
+    heading: DARK_HEADING,
+    text: DARK_ROW_TEXT,
+    muted: DARK_MUTED,
+    border: DARK_DIVIDER,
+    primary: DARK_PRIMARY_FILL,
+    primary_text: DARK_PRIMARY_TEXT,
+    focus: DARK_FOCUS_RING,
+    switch_off_border: DARK_CONTROL_BORDER,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -566,7 +576,9 @@ impl<'a> Canvas<'a> {
         debug_assert!(rect.w >= MIN_TARGET && rect.h >= MIN_TARGET);
         let (fill, text) = match kind {
             ButtonKind::Primary => (self.theme.primary, self.theme.primary_text),
-            ButtonKind::Secondary | ButtonKind::Quiet => (self.theme.background, self.theme.text),
+            ButtonKind::Secondary | ButtonKind::Quiet => {
+                (self.theme.background, self.theme.heading)
+            }
         };
         if !matches!(kind, ButtonKind::Quiet) {
             self.rounded(rect, 8.0, fill);
@@ -606,7 +618,7 @@ impl<'a> Canvas<'a> {
         debug_assert!(rect.w >= 38.0 && rect.h >= 22.0);
         let track = rect;
         let track_color = if on {
-            self.theme.text
+            self.theme.primary
         } else {
             self.theme.switch_off_border
         };
@@ -723,7 +735,7 @@ pub fn paint_title_bar(
     title: &str,
     back: bool,
 ) -> TitleBar {
-    let title_style = TextStyle::new(13.0, canvas.theme.text).weight(600);
+    let title_style = TextStyle::new(13.0, canvas.theme.heading).weight(600);
     let quiet = TextStyle::new(13.0, canvas.theme.muted);
     canvas.centered_text(
         fonts,
@@ -849,7 +861,7 @@ mod tests {
         let fonts = Fonts::new();
         let (width, height) = (240usize, 90usize);
         let rect = Rect::new(20.0, 20.0, 180.0, 44.0);
-        let style = TextStyle::new(13.0, LIGHT.text).weight(500);
+        let style = TextStyle::new(13.0, LIGHT.heading).weight(500);
         let (line_h, text_w) = {
             let mut pixel = [0u32; 1];
             let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
@@ -868,15 +880,15 @@ mod tests {
         let underline_y = (text_y + line_h + 1.0).round() as usize;
         let found = (text_x.floor() as usize..=(text_x + text_w).ceil() as usize).any(|x| {
             (underline_y.saturating_sub(1)..=underline_y + 1)
-                .any(|y| pixels[y * width + x] == LIGHT.text)
+                .any(|y| pixels[y * width + x] == LIGHT.heading)
         });
         assert!(found, "the quiet label has an underline");
     }
 
     #[test]
     fn the_dark_off_switch_has_a_visible_border() {
-        // The approved dark track is #4a4e55 against #15171a.
-        assert_eq!(DARK.switch_off_border, 0x004A_4E55);
+        // The web control border is #7e7c76 against the dark #15171a.
+        assert_eq!(DARK.switch_off_border, 0x007E_7C76);
         let (width, height) = (80usize, 60usize);
         let mut pixels = vec![DARK.background; width * height];
         let mut canvas = Canvas::new(&mut pixels, width as u32, height as u32, 1.0, DARK);

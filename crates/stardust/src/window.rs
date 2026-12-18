@@ -2389,7 +2389,7 @@ mod tests {
         let scale = 2.0;
         let (pixels, width, _, layout) = sign_in_pixels(&model, t0, scale, LIGHT);
         assert!(pixels.contains(&LIGHT.background));
-        assert!(pixels.contains(&LIGHT.text));
+        assert!(pixels.contains(&LIGHT.heading));
         assert!(pixels.contains(&LIGHT.primary));
         assert!(pixels.contains(&LIGHT.focus));
 
@@ -2410,7 +2410,7 @@ mod tests {
         let row_has_ink =
             |y: u32, color: u32| (left..right).any(|x| pixels[(y * width + x) as usize] == color);
         let tallest = (top..bottom)
-            .filter(|y| row_has_ink(*y, LIGHT.text))
+            .filter(|y| row_has_ink(*y, LIGHT.heading))
             .count() as u32;
         assert!(
             tallest > 7 * scale as u32,
@@ -2437,7 +2437,7 @@ mod tests {
             for theme in [LIGHT, DARK] {
                 let (pixels, _, _, layout) = sign_in_pixels(&model, t0, 1.5, theme);
                 assert!(pixels.contains(&theme.background), "{name}");
-                assert!(pixels.contains(&theme.text), "{name}");
+                assert!(pixels.contains(&theme.heading), "{name}");
                 let expected_primary = 1;
                 assert_eq!(layout.primary_count(), expected_primary, "{name}");
             }

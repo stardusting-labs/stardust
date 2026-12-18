@@ -99,7 +99,7 @@ fn shows_pet(lines: &[SignInLine]) -> bool {
 }
 
 fn heading_style(theme: Theme) -> TextStyle {
-    TextStyle::new(20.0, theme.text).weight(600)
+    TextStyle::new(20.0, theme.heading).weight(600)
 }
 
 fn detail_style(theme: Theme) -> TextStyle {
@@ -107,7 +107,7 @@ fn detail_style(theme: Theme) -> TextStyle {
 }
 
 fn code_style(theme: Theme) -> TextStyle {
-    TextStyle::new(34.0, theme.text).weight(600)
+    TextStyle::new(34.0, theme.heading).weight(600)
 }
 
 fn wrapped(canvas: &Canvas<'_>, fonts: &Fonts, text: &str, style: TextStyle) -> Vec<String> {
@@ -202,7 +202,7 @@ fn place(
                     placements[index]
                 } else {
                     let width = fonts.map_or(120.0, |fonts| {
-                        let style = TextStyle::new(13.0, canvas.theme.text);
+                        let style = TextStyle::new(13.0, canvas.theme.heading);
                         canvas.text_width(fonts, clean(&line.text), style).max(80.0) + 32.0
                     });
                     Rect::new((LOGICAL_WIDTH - width) / 2.0, y - 6.0, width, height + 12.0)
@@ -284,7 +284,7 @@ fn paint_code(canvas: &mut Canvas<'_>, fonts: &Fonts, text: &str, rect: Rect) {
 }
 
 fn paint_quiet_link(canvas: &mut Canvas<'_>, fonts: &Fonts, text: &str, rect: Rect, focused: bool) {
-    let style = TextStyle::new(13.0, canvas.theme.text);
+    let style = TextStyle::new(13.0, canvas.theme.heading);
     let width = canvas.text_width(fonts, text, style);
     let link = Rect::new(
         rect.x + (rect.w - width) / 2.0 - 8.0,
@@ -608,7 +608,7 @@ mod tests {
             &lines,
         );
         assert!(pixels.contains(&LIGHT.background));
-        assert!(pixels.contains(&LIGHT.text));
+        assert!(pixels.contains(&LIGHT.heading));
         assert!(pixels.contains(&LIGHT.primary));
         let code_at = lines
             .iter()
@@ -672,7 +672,7 @@ mod tests {
                         paint_sign_in(&mut pixels, width, height, scale, theme, &fonts, &lines);
                     assert_eq!(layout.primary_count(), 1, "{name}");
                     assert!(pixels.contains(&theme.background), "{name}");
-                    assert!(pixels.contains(&theme.text), "{name}");
+                    assert!(pixels.contains(&theme.heading), "{name}");
                     assert!(layout.targets.iter().all(|target| {
                         target.rect.right() <= LOGICAL_WIDTH
                             && target.rect.bottom() <= logical_height
@@ -771,7 +771,7 @@ mod tests {
     fn text_contrast_is_aa_in_both_themes() {
         for (name, theme) in [("light", LIGHT), ("dark", DARK)] {
             for (role, color, background) in [
-                ("heading", theme.text, theme.background),
+                ("heading", theme.heading, theme.background),
                 ("detail", theme.muted, theme.background),
                 ("button", theme.primary_text, theme.primary),
             ] {

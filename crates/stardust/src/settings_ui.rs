@@ -636,19 +636,19 @@ fn paint_account(
     );
     canvas.image(&image, Rect::new(PAD, 56.0, 48.0, 48.0));
     if view.signed_in {
-        let strong = TextStyle::new(15.0, theme.text).weight(600);
+        let strong = TextStyle::new(15.0, theme.heading).weight(600);
         canvas.text(fonts, "Signed in to HelloOrbit", 86.0, 60.0, strong);
         let host = canvas.fit_text(fonts, &view.server_host, muted_style(theme), 240.0);
         canvas.text(fonts, &host, 86.0, 82.0, muted_style(theme));
-        let sign_out = TextStyle::new(13.0, theme.text);
+        let sign_out = TextStyle::new(13.0, theme.heading);
         let label = "Sign out";
         let width = canvas.text_width(fonts, label, sign_out);
         let x = rect.right() - width;
         canvas.text(fonts, label, x, 70.0, sign_out);
         let underline = 70.0 + canvas.line_height(fonts, sign_out) + 2.0;
-        canvas.stroke_segment((x, underline), (x + width, underline), 1.0, theme.text);
+        canvas.stroke_segment((x, underline), (x + width, underline), 1.0, theme.heading);
     } else {
-        let strong = TextStyle::new(15.0, theme.text).weight(600);
+        let strong = TextStyle::new(15.0, theme.heading).weight(600);
         canvas.text(fonts, "Sign in to get your alerts", 86.0, 60.0, strong);
         let subtitle = canvas.fit_text(
             fonts,
@@ -801,8 +801,8 @@ fn paint_main(
                 y = (anchor.y - 4.0 - height).max(TITLE_HEIGHT + 4.0);
             }
             let popup = Rect::new(anchor.right() - 188.0, y, 188.0, height);
-            canvas.rounded(popup, 8.0, canvas.theme.surface);
-            canvas.stroke_round(popup, 8.0, 1.0, canvas.theme.border);
+            canvas.rounded(popup, 8.0, canvas.theme.background);
+            canvas.stroke_round(popup, 8.0, 1.0, canvas.theme.switch_off_border);
             for (offset, line) in options.iter().enumerate() {
                 let rect = Rect::new(
                     popup.x + 4.0,
@@ -811,7 +811,7 @@ fn paint_main(
                     36.0,
                 );
                 let style = if line.focused {
-                    TextStyle::new(14.0, canvas.theme.text).weight(600)
+                    TextStyle::new(14.0, canvas.theme.heading).weight(600)
                 } else {
                     TextStyle::new(14.0, canvas.theme.text)
                 };
@@ -947,7 +947,7 @@ fn paint_consent(
     for (index, line) in lines.iter().enumerate() {
         match line.kind {
             LineKind::Title => {
-                let style = TextStyle::new(20.0, theme.text).weight(600);
+                let style = TextStyle::new(20.0, theme.heading).weight(600);
                 let wrapped = canvas.wrap_text(fonts, &line.text, style, CONTENT_W);
                 for text in &wrapped {
                     canvas.text(fonts, text, PAD, y, style);
@@ -1406,6 +1406,7 @@ mod tests {
     fn all_text_roles_meet_aa_contrast_in_both_themes() {
         for (name, theme) in [("light", LIGHT), ("dark", DARK)] {
             for (role, color) in [
+                ("heading", theme.heading),
                 ("body", theme.text),
                 ("quiet", theme.muted),
                 ("button", theme.primary_text),
