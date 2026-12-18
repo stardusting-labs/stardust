@@ -96,8 +96,8 @@ that domain to HelloOrbit and receives cryptographic metadata. It does not
 collect source code, files, secrets, or tenant data. The observation engine
 stays on the HelloOrbit server.
 
-Automatic fix PRs, cloud, monitoring, and team features are paid HelloOrbit
-features.
+Automatic fix PRs, cloud checks, ongoing checks, and team features are
+available with paid HelloOrbit plans.
 
 ## Settings and first start
 
