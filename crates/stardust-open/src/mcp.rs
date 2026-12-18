@@ -182,7 +182,7 @@ impl RemoteClient {
         arguments: Option<Map<String, Value>>,
     ) -> ClientResult<CallToolResult> {
         ensure_remote_tool(name)?;
-        validate_remote_call_arguments(name, arguments.as_ref())?;
+        let arguments = normalize_remote_call_arguments(name, arguments)?;
         let payload = tool_call_payload(self.next_request_id(), name, arguments);
         let reply = self.send_payload(&payload).await?;
         serde_json::from_value(reply.result).map_err(|_| ClientError::Encode)
@@ -482,48 +482,101 @@ fn validate_arguments(arguments: Option<&Map<String, Value>>) -> ClientResult<()
     Ok(())
 }
 
-fn validate_remote_call_arguments(
+fn normalize_remote_call_arguments(
     name: &str,
-    arguments: Option<&Map<String, Value>>,
-) -> ClientResult<()> {
-    validate_arguments(arguments)?;
+    arguments: Option<Map<String, Value>>,
+) -> ClientResult<Option<Map<String, Value>>> {
+    validate_arguments(arguments.as_ref())?;
     if name != ENDPOINT_TOOL {
-        return Ok(());
+        return Ok(arguments);
     }
-    let valid = arguments.is_some_and(|arguments| {
-        arguments.len() == 1
-            && matches!(
-                arguments.get("domain"),
-                Some(Value::String(domain)) if valid_endpoint_domain(domain)
-            )
-    });
-    if valid {
-        Ok(())
-    } else {
-        Err(ClientError::InvalidToolCall(
-            "endpoint observation accepts only one public domain",
-        ))
+    let mut arguments = arguments.ok_or_else(invalid_endpoint_arguments)?;
+    if arguments.len() != 1 {
+        return Err(invalid_endpoint_arguments());
     }
+    let domain = match arguments.get("domain") {
+        Some(Value::String(domain)) => domain,
+        _ => return Err(invalid_endpoint_arguments()),
+    };
+    let domain = normalize_endpoint_domain(domain).ok_or_else(invalid_endpoint_arguments)?;
+    arguments.insert("domain".to_owned(), Value::String(domain));
+    Ok(Some(arguments))
 }
 
-fn valid_endpoint_domain(domain: &str) -> bool {
+fn invalid_endpoint_arguments() -> ClientError {
+    ClientError::InvalidToolCall("endpoint observation accepts only one public domain")
+}
+
+fn normalize_endpoint_domain(domain: &str) -> Option<String> {
     if domain.is_empty()
         || domain.len() > 253
-        || domain.chars().any(char::is_whitespace)
-        || domain.contains(['/', '?', '#', '@'])
+        || domain
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+        || domain.contains(['/', '?', '#', '@', '%', '\\'])
     {
-        return false;
+        return None;
     }
-    match Host::parse(domain) {
-        Ok(Host::Domain(host)) => {
-            let host = host.trim_end_matches('.').to_ascii_lowercase();
-            !host.is_empty()
-                && host != "localhost"
-                && !host.ends_with(".localhost")
-                && !host.ends_with(".local")
-        }
-        _ => false,
+    let host = match Host::parse(domain) {
+        Ok(Host::Domain(host)) => host,
+        _ => return None,
+    };
+    let host = host.strip_suffix('.').unwrap_or(&host).to_ascii_lowercase();
+    if host.is_empty() || host.len() > 253 || !host.is_ascii() {
+        return None;
     }
+    if host.split('.').count() < 2
+        || host.split('.').any(|label| !valid_domain_label(label))
+        || is_blocked_endpoint_host(&host)
+    {
+        return None;
+    }
+    let suffix = psl::suffix(host.as_bytes())?;
+    if !suffix.is_known() || suffix.as_bytes() == host.as_bytes() {
+        return None;
+    }
+    Some(host)
+}
+
+fn valid_domain_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn is_blocked_endpoint_host(host: &str) -> bool {
+    const BLOCKED_HOSTS: &[&str] = &[
+        "instance-data",
+        "metadata",
+        "metadata.google.internal",
+        "metadata.azure.internal",
+    ];
+    const BLOCKED_SUFFIXES: &[&str] = &[
+        "alt",
+        "corp",
+        "example",
+        "home.arpa",
+        "internal",
+        "intranet",
+        "invalid",
+        "lan",
+        "local",
+        "localdomain",
+        "localhost",
+        "onion",
+        "test",
+    ];
+    BLOCKED_HOSTS.contains(&host)
+        || BLOCKED_SUFFIXES.iter().any(|suffix| {
+            host == *suffix
+                || host
+                    .strip_suffix(suffix)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
 }
 
 fn validate_remote_url(value: &str) -> ClientResult<()> {
