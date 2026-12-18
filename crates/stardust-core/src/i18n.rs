@@ -33,6 +33,8 @@ pub enum Msg {
     RowPetSize,
     RowDone,
     ChangesSaveHint,
+    SaveFailed,
+    StartAtLoginFailed,
     On,
     Off,
     SignedIn,
@@ -122,7 +124,7 @@ pub enum Msg {
     SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 109] = [
+pub const ALL_MSGS: [Msg; 111] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -145,6 +147,8 @@ pub const ALL_MSGS: [Msg; 109] = [
     Msg::RowPetSize,
     Msg::RowDone,
     Msg::ChangesSaveHint,
+    Msg::SaveFailed,
+    Msg::StartAtLoginFailed,
     Msg::On,
     Msg::Off,
     Msg::SignedIn,
@@ -264,6 +268,8 @@ fn english(msg: Msg) -> &'static str {
         Msg::RowPetSize => "Size",
         Msg::RowDone => "Done",
         Msg::ChangesSaveHint => "Changes save automatically.",
+        Msg::SaveFailed => "Could not save. Try again.",
+        Msg::StartAtLoginFailed => "Could not change Start at login. Try again.",
         Msg::On => "on",
         Msg::Off => "off",
         Msg::SignedIn => "Signed in",

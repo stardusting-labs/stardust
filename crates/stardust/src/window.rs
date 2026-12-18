@@ -22,7 +22,7 @@ use stardust_core::a11y::{
     SETTINGS_FOCUS_TEXT, SETTINGS_MUTED_TEXT, SETTINGS_TEXT,
 };
 use stardust_core::api::{https_origin, is_allowed_https_url, resolve_server_base, ENV_SERVER_URL};
-use stardust_core::config::{save_config, Config};
+use stardust_core::config::{save_config, Config, ConfigError};
 use stardust_core::connect::FlowPhase;
 use stardust_core::delivery::Outcome;
 use stardust_core::i18n::{tr, Language, Msg};
@@ -35,7 +35,7 @@ use stardust_core::session_state::{
     Session as SessionModel, SessionDetail, SessionEvent, SessionState,
 };
 use stardust_core::settings::{
-    panel_view, Key, SettingsAction, SettingsModel, SettingsView, SignInStage,
+    panel_view, Key, Row, SettingsAction, SettingsModel, SettingsView, SignInStage,
 };
 use stardust_core::signin_window::{
     opens_at_launch, LaunchWindow, SessionRead, SignInAction, SignInLine, SignInLineKind,
@@ -44,7 +44,7 @@ use stardust_core::signin_window::{
 use stardust_core::text::{session_expiry_summary, test_send_target};
 use std::cell::RefCell;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -156,6 +156,7 @@ pub struct PopupApp {
     bubble: Option<Bubble>,
     settings: Option<SettingsWindow>,
     sign_in_window: Option<SignInWindow>,
+    settings_errors: settings_ui::SettingsErrors,
     /// What the keychain held at launch. Read only with the launch sign-in
     /// window on.
     launch_session: Option<SessionRead>,
@@ -210,6 +211,7 @@ pub fn run(session: Session) -> Result<(), RunError> {
         bubble: None,
         settings: None,
         sign_in_window: None,
+        settings_errors: settings_ui::SettingsErrors::default(),
         launch_session,
         pending_first_run: false,
         monitors: Vec::new(),
@@ -231,6 +233,27 @@ pub fn run(session: Session) -> Result<(), RunError> {
         (Ok(()), Some(err)) => Err(RunError::Failed(err)),
         (Ok(()), None) => Ok(()),
     }
+}
+
+/// Apply one settings change as a file transaction. The snapshot is needed
+/// because the file's integration list is adopted before the save. A validation
+/// or disk failure restores it, so the controls show the old values again.
+fn save_config_change(
+    config: &mut Config,
+    path: &Path,
+    change: impl FnOnce(&mut Config) -> Result<(), ConfigError>,
+) -> Result<(), ConfigError> {
+    let before = config.clone();
+    config.adopt_saved_integrations(path);
+    if let Err(err) = change(config) {
+        *config = before;
+        return Err(err);
+    }
+    if let Err(err) = save_config(path, config) {
+        *config = before;
+        return Err(err);
+    }
+    Ok(())
 }
 
 impl PopupApp {
@@ -408,6 +431,7 @@ impl PopupApp {
         // Settings opened from the tray while the sign-in window is up takes
         // over the welcome, or `onboarded` would never be set.
         let first_run = first_run || std::mem::take(&mut self.pending_first_run);
+        self.settings_errors.clear();
         let model = SettingsModel::new(first_run);
         let view = self.settings_view();
         let language = self.language();
@@ -502,21 +526,29 @@ impl PopupApp {
     /// one. The file is read again first, so if `stardust integration url`
     /// moved the destination since, nothing is recorded or turned on.
     fn set_integration(&mut self, id: &str, on: bool, accepted_host: Option<&str>) {
-        self.update_config(|config| {
+        let saved = self.update_config(|config| {
             let changed = match accepted_host {
                 Some(host) => config.accept_integration_consent_for(id, host),
                 None => Ok(()),
             }
             .and_then(|()| config.set_integration_enabled(id, on));
-            if let Err(err) = changed {
-                eprintln!("stardust: could not change integration {id}: {err}");
-            }
+            changed.map_err(ConfigError::from)
         });
-        if on {
-            // A note such as "destination gone" no longer says anything.
-            self.session
-                .live
-                .clear_saved_gone(&self.session.config_path, id);
+        match saved {
+            Ok(()) => {
+                self.settings_errors.clear_integration(id);
+                if on {
+                    // A note such as "destination gone" no longer says anything.
+                    self.session
+                        .live
+                        .clear_saved_gone(&self.session.config_path, id);
+                }
+            }
+            Err(err) => {
+                eprintln!("stardust: could not change integration {id}: {err}");
+                self.settings_errors
+                    .set_integration(id, settings_ui::InlineError::Save);
+            }
         }
         self.refresh_tray();
     }
@@ -563,6 +595,7 @@ impl PopupApp {
             &lines,
             &view,
             language,
+            &self.settings_errors,
         );
         let _ = buffer.present();
     }
@@ -646,24 +679,49 @@ impl PopupApp {
                 self.refresh_tray();
             }
             SettingsAction::SetInterval(minutes) => {
-                self.on_menu(event_loop, &format!("interval-{minutes}"));
+                self.apply_settings_menu(
+                    event_loop,
+                    &format!("interval-{minutes}"),
+                    Row::CheckEvery,
+                );
             }
             SettingsAction::SetStartAtLogin(enabled) => {
-                if let Err(err) = crate::autostart::set_enabled(enabled) {
-                    eprintln!("stardust: {err}");
+                let applied = Self::apply_start_at_login_setting(
+                    &mut self.start_at_login,
+                    enabled,
+                    |value| crate::autostart::set_enabled(value).map_err(|err| err.to_string()),
+                    crate::autostart::is_enabled,
+                );
+                match applied {
+                    Ok(()) => self.settings_errors.clear_row(Row::StartAtLogin),
+                    Err(err) => {
+                        eprintln!("stardust: {err}");
+                        self.settings_errors
+                            .set_row(Row::StartAtLogin, settings_ui::InlineError::StartAtLogin);
+                    }
                 }
-                self.start_at_login = crate::autostart::is_enabled();
             }
             SettingsAction::SetCharacterVisible(visible) => {
-                self.update_config(|config| config.set_character_visible(visible));
+                let saved = self.update_config(|config| {
+                    config.set_character_visible(visible);
+                    Ok(())
+                });
+                match saved {
+                    Ok(()) => self.settings_errors.clear_row(Row::ShowCharacter),
+                    Err(err) => {
+                        eprintln!("stardust: could not save character visibility: {err}");
+                        self.settings_errors
+                            .set_row(Row::ShowCharacter, settings_ui::InlineError::Save);
+                    }
+                }
                 self.sync_character(event_loop);
             }
             SettingsAction::SetSkin(skin) => {
-                self.on_menu(event_loop, skin.menu_id());
+                self.apply_settings_menu(event_loop, skin.menu_id(), Row::PetSkin);
                 self.redraw_character();
             }
             SettingsAction::SetScale(scale) => {
-                self.on_menu(event_loop, scale.menu_id());
+                self.apply_settings_menu(event_loop, scale.menu_id(), Row::PetSize);
                 self.redraw_character();
             }
             SettingsAction::SetIntegration { id, on } => self.set_integration(&id, on, None),
@@ -679,17 +737,53 @@ impl PopupApp {
         self.redraw_settings();
     }
 
-    fn update_config(&self, change: impl FnOnce(&mut Config)) {
+    fn apply_settings_menu(&mut self, event_loop: &ActiveEventLoop, id: &str, row: Row) {
+        let now = Utc::now();
+        let mut effect = MenuEffect::None;
+        let saved = self.update_config(|config| {
+            effect = apply_menu(config, id, now).map_err(ConfigError::from)?;
+            Ok(())
+        });
+        match saved {
+            Ok(()) => {
+                self.settings_errors.clear_row(row);
+                if matches!(effect, MenuEffect::Refresh) {
+                    self.refresh_monitors(event_loop);
+                    self.sync_character(event_loop);
+                    self.refresh_tray();
+                }
+            }
+            Err(err) => {
+                eprintln!("stardust: could not save config: {err}");
+                self.settings_errors
+                    .set_row(row, settings_ui::InlineError::Save);
+            }
+        }
+    }
+
+    /// Apply an autostart change. `current` is only written after the write
+    /// succeeds, so a failure leaves the value the user saw.
+    fn apply_start_at_login_setting<E>(
+        current: &mut bool,
+        requested: bool,
+        set_enabled: impl FnOnce(bool) -> Result<(), E>,
+        read_enabled: impl FnOnce() -> bool,
+    ) -> Result<(), E> {
+        set_enabled(requested)?;
+        *current = read_enabled();
+        Ok(())
+    }
+
+    fn update_config(
+        &self,
+        change: impl FnOnce(&mut Config) -> Result<(), ConfigError>,
+    ) -> Result<(), ConfigError> {
         let mut config = self
             .session
             .config
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        config.adopt_saved_integrations(&self.session.config_path);
-        change(&mut config);
-        if let Err(err) = save_config(&self.session.config_path, &config) {
-            eprintln!("stardust: could not save config: {err}");
-        }
+        save_config_change(&mut config, &self.session.config_path, change)
     }
 
     fn auto_sign_in(&self) -> bool {
@@ -1961,8 +2055,8 @@ fn draw_sign_in(
 #[cfg(test)]
 mod tests {
     use super::{
-        centered, draw_sign_in, line_at, settings_size, sign_in_stage_for, PopupApp, LINE_GAP,
-        SETTINGS_COLUMNS,
+        centered, draw_sign_in, line_at, save_config_change, settings_size, sign_in_stage_for,
+        PopupApp, LINE_GAP, SETTINGS_COLUMNS,
     };
     use crate::font::{Painter, CELL_H, PAD};
     use crate::live::LivePet;
@@ -2005,6 +2099,121 @@ mod tests {
         assert!(PopupApp::request_settings_test(&live, "ops"));
         assert_eq!(live.take_tests(), ["ops".to_string()]);
         assert_eq!(live.delivery().get("ops"), Some(Outcome::TestSending));
+    }
+
+    #[test]
+    fn settings_changes_are_read_back_from_the_saved_file() {
+        use stardust_core::config::{load_config, save_config, Config};
+        use stardust_core::integrations::IntegrationKind;
+        use stardust_core::pet::{PetScale, PetSkin};
+
+        let dir = std::env::temp_dir().join(format!(
+            "stardust-settings-readback-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut config = Config::default_for("UTC").unwrap();
+        config.set_feature(stardust_core::config::Feature::IntegrationsPanel, true);
+        config
+            .add_integration(IntegrationKind::SlackIncoming, "ops")
+            .unwrap();
+        save_config(&path, &config).unwrap();
+
+        save_config_change(&mut config, &path, |config| {
+            let now = chrono::Utc::now();
+            crate::actions::apply_menu(config, "interval-30", now)?;
+            crate::actions::apply_menu(config, PetSkin::Star.menu_id(), now)?;
+            crate::actions::apply_menu(config, PetScale::X3.menu_id(), now)?;
+            config.set_character_visible(true);
+            config.set_integration_enabled("ops", true)?;
+            Ok(())
+        })
+        .unwrap();
+
+        let loaded = load_config(&path).unwrap().unwrap();
+        assert_eq!(loaded, config);
+        assert_eq!(loaded.schedule().interval_minutes(), Some(30));
+        assert!(loaded.character_visible());
+        assert_eq!(loaded.pet_skin(), PetSkin::Star);
+        assert_eq!(loaded.pet_scale(), PetScale::X3);
+        assert!(loaded.integrations()[0].enabled);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_save_restores_the_whole_config_and_leaves_the_file() {
+        use stardust_core::config::{load_config, save_config, Config, Feature};
+        use stardust_core::integrations::IntegrationKind;
+        use stardust_core::pet::{PetScale, PetSkin};
+
+        let dir = std::env::temp_dir().join(format!(
+            "stardust-settings-rollback-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut on_disk = Config::default_for("UTC").unwrap();
+        on_disk.set_feature(Feature::IntegrationsPanel, true);
+        on_disk
+            .add_integration(IntegrationKind::SlackIncoming, "disk")
+            .unwrap();
+        save_config(&path, &on_disk).unwrap();
+
+        // The running copy has its own integration list. The save adopts the
+        // file's list before changing it, so a failure must put both back.
+        let mut running = Config::default_for("UTC").unwrap();
+        running.set_feature(Feature::IntegrationsPanel, true);
+        running
+            .add_integration(IntegrationKind::PagerDuty, "running")
+            .unwrap();
+        running.set_character_visible(false);
+        let before = running.clone();
+        std::fs::create_dir(path.with_file_name("config.json.tmp")).unwrap();
+
+        let saved = save_config_change(&mut running, &path, |config| {
+            config.set_character_visible(true);
+            config.set_pet_skin(PetSkin::Star);
+            config.set_pet_scale(PetScale::X3);
+            Ok(())
+        });
+
+        assert!(saved.is_err());
+        assert_eq!(running, before);
+        assert_eq!(load_config(&path).unwrap().unwrap(), on_disk);
+
+        // A validation failure also restores the list adopted from disk.
+        let invalid = save_config_change(&mut running, &path, |config| {
+            config.set_character_visible(true);
+            config.set_integration_enabled("missing", true)?;
+            Ok(())
+        });
+        assert!(invalid.is_err());
+        assert_eq!(running, before);
+        assert_eq!(load_config(&path).unwrap().unwrap(), on_disk);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_start_at_login_change_keeps_the_old_value() {
+        let mut current = true;
+        let failed = PopupApp::apply_start_at_login_setting(
+            &mut current,
+            false,
+            |_| Err::<(), &str>("no"),
+            || false,
+        );
+        assert!(failed.is_err());
+        assert!(current, "a failed write must not flip the visible switch");
+
+        let applied = PopupApp::apply_start_at_login_setting(
+            &mut current,
+            false,
+            |_| Ok::<(), &str>(()),
+            || false,
+        );
+        assert!(applied.is_ok());
+        assert!(!current);
     }
 
     #[test]

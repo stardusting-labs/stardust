@@ -48,6 +48,70 @@ pub struct SettingsLayout {
     pub targets: Vec<Target>,
 }
 
+/// A failed change is shown beside the control it belongs to. The model does
+/// not grow a line for it, so row and keyboard targets keep their indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineError {
+    Save,
+    StartAtLogin,
+}
+
+impl InlineError {
+    fn text(self, language: Language) -> &'static str {
+        match self {
+            Self::Save => tr(language, Msg::SaveFailed),
+            Self::StartAtLogin => tr(language, Msg::StartAtLoginFailed),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SettingsErrors {
+    row: Option<(Row, InlineError)>,
+    integration: Option<(String, InlineError)>,
+}
+
+impl SettingsErrors {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn set_row(&mut self, row: Row, error: InlineError) {
+        self.row = Some((row, error));
+    }
+
+    pub fn clear_row(&mut self, row: Row) {
+        if self.row.is_some_and(|(failed, _)| failed == row) {
+            self.row = None;
+        }
+    }
+
+    pub fn set_integration(&mut self, id: &str, error: InlineError) {
+        self.integration = Some((id.to_string(), error));
+    }
+
+    pub fn clear_integration(&mut self, id: &str) {
+        if self
+            .integration
+            .as_ref()
+            .is_some_and(|(failed, _)| failed == id)
+        {
+            self.integration = None;
+        }
+    }
+
+    fn row_error(&self, row: Row) -> Option<InlineError> {
+        self.row
+            .and_then(|(failed, error)| (failed == row).then_some(error))
+    }
+
+    fn integration_error(&self, id: &str) -> Option<InlineError> {
+        self.integration
+            .as_ref()
+            .and_then(|(failed, error)| (failed == id).then_some(*error))
+    }
+}
+
 impl SettingsLayout {
     pub fn target_for_line(&self, line: usize) -> Option<Target> {
         self.targets
@@ -238,6 +302,23 @@ fn muted_style(theme: Theme) -> TextStyle {
     TextStyle::new(14.0, theme.muted)
 }
 
+fn paint_error(
+    canvas: &mut Canvas<'_>,
+    fonts: &Fonts,
+    error: Option<InlineError>,
+    language: Language,
+    x: f32,
+    y: f32,
+    room: f32,
+) {
+    let Some(error) = error else {
+        return;
+    };
+    let style = TextStyle::new(13.0, canvas.theme.text);
+    let text = canvas.fit_text(fonts, error.text(language), style, room);
+    canvas.text(fonts, &text, x, y, style);
+}
+
 fn row_label(row: Row, language: Language) -> &'static str {
     match row {
         Row::CheckEvery => tr(language, Msg::RowCheckEvery),
@@ -274,6 +355,7 @@ fn paint_main(
     view: &SettingsView,
     language: Language,
     layout: &SettingsLayout,
+    errors: &SettingsErrors,
 ) {
     let theme = canvas.theme;
     let (_, height) = canvas.logical_size();
@@ -366,6 +448,20 @@ fn paint_main(
                         }
                     }
                 }
+                let room = match row {
+                    Row::CheckEvery | Row::PetSkin | Row::PetSize => rect.w - 240.0,
+                    Row::StartAtLogin | Row::ShowCharacter => rect.w - 80.0,
+                    _ => rect.w - 20.0,
+                };
+                paint_error(
+                    canvas,
+                    fonts,
+                    errors.row_error(row),
+                    language,
+                    rect.x,
+                    rect.y + 30.0,
+                    room,
+                );
             }
             LineKind::Hint => {
                 let text = tr(language, Msg::ChangesSaveHint);
@@ -385,6 +481,7 @@ fn paint_panel(
     view: &SettingsView,
     language: Language,
     layout: &SettingsLayout,
+    errors: &SettingsErrors,
 ) {
     let theme = canvas.theme;
     let panel = view.panel.as_ref();
@@ -422,7 +519,12 @@ fn paint_panel(
                     entry.on,
                     line.focused,
                 );
-                if let Some(status) = lines
+                if let Some(error) = errors.integration_error(&entry.id) {
+                    let style = TextStyle::new(13.0, theme.text);
+                    let room = target.rect.w - 132.0;
+                    let text = canvas.fit_text(fonts, error.text(language), style, room);
+                    canvas.text(fonts, &text, target.rect.x, target.rect.y + 45.0, style);
+                } else if let Some(status) = lines
                     .get(index + 1)
                     .filter(|line| line.kind == LineKind::Info)
                 {
@@ -564,6 +666,7 @@ pub fn paint_settings(
     lines: &[Line],
     view: &SettingsView,
     language: Language,
+    errors: &SettingsErrors,
 ) -> SettingsLayout {
     let (logical_width, logical_height) = (
         width as f32 / scale.max(0.1),
@@ -573,8 +676,8 @@ pub fn paint_settings(
     let mut canvas = Canvas::new(pixels, width, height, scale, theme);
     canvas.clear();
     match screen_of(lines) {
-        Screen::Main => paint_main(&mut canvas, fonts, lines, view, language, &layout),
-        Screen::Panel => paint_panel(&mut canvas, fonts, lines, view, language, &layout),
+        Screen::Main => paint_main(&mut canvas, fonts, lines, view, language, &layout, errors),
+        Screen::Panel => paint_panel(&mut canvas, fonts, lines, view, language, &layout, errors),
         Screen::Consent => paint_consent(&mut canvas, fonts, lines, language, &layout),
     }
     layout
@@ -582,7 +685,7 @@ pub fn paint_settings(
 
 #[cfg(test)]
 mod tests {
-    use super::{layout_settings, paint_settings, LOGICAL_HEIGHT, LOGICAL_WIDTH};
+    use super::{layout_settings, paint_settings, SettingsErrors, LOGICAL_HEIGHT, LOGICAL_WIDTH};
     use crate::ui::{Fonts, DARK, LIGHT};
     use stardust_core::i18n::Language;
     use stardust_core::integrations::IntegrationKind;
@@ -726,6 +829,7 @@ mod tests {
             &lines,
             &view,
             Language::English,
+            &SettingsErrors::default(),
         );
         assert!(pixels.contains(&LIGHT.background));
         assert!(pixels.contains(&LIGHT.text));
@@ -734,6 +838,94 @@ mod tests {
             .iter()
             .all(|target| target.rect.right() <= LOGICAL_WIDTH
                 && target.rect.bottom() <= LOGICAL_HEIGHT));
+    }
+
+    #[test]
+    fn a_failed_control_shows_its_message_without_moving_hit_targets() {
+        let fonts = Fonts::new();
+        let view = view();
+        let model = SettingsModel::new(false);
+        let lines = model.lines(&view, Language::English);
+        let (width, height) = super::physical_size(1.0);
+        let mut plain = vec![0; (width * height) as usize];
+        let plain_layout = paint_settings(
+            &mut plain,
+            width,
+            height,
+            1.0,
+            LIGHT,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+        );
+
+        for (row, error) in [
+            (Row::CheckEvery, super::InlineError::Save),
+            (Row::StartAtLogin, super::InlineError::StartAtLogin),
+            (Row::ShowCharacter, super::InlineError::Save),
+            (Row::PetSkin, super::InlineError::Save),
+            (Row::PetSize, super::InlineError::Save),
+        ] {
+            let mut errors = SettingsErrors::default();
+            errors.set_row(row, error);
+            let mut pixels = vec![0; (width * height) as usize];
+            let layout = paint_settings(
+                &mut pixels,
+                width,
+                height,
+                1.0,
+                LIGHT,
+                &fonts,
+                &lines,
+                &view,
+                Language::English,
+                &errors,
+            );
+            assert_eq!(layout.targets, plain_layout.targets, "{row:?}");
+            assert_ne!(pixels, plain, "{row:?} should paint its failure");
+        }
+    }
+
+    #[test]
+    fn a_failed_integration_shows_its_message_without_moving_hit_targets() {
+        let fonts = Fonts::new();
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        model.open_panel();
+        let lines = model.lines(&view, Language::English);
+        let (width, height) = super::physical_size(1.0);
+        let mut plain = vec![0; (width * height) as usize];
+        let plain_layout = paint_settings(
+            &mut plain,
+            width,
+            height,
+            1.0,
+            LIGHT,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+        );
+        let mut errors = SettingsErrors::default();
+        errors.set_integration("ops", super::InlineError::Save);
+        let mut pixels = vec![0; (width * height) as usize];
+        let layout = paint_settings(
+            &mut pixels,
+            width,
+            height,
+            1.0,
+            LIGHT,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &errors,
+        );
+        assert_eq!(layout.targets, plain_layout.targets);
+        assert_ne!(pixels, plain);
     }
 
     #[test]
@@ -754,6 +946,7 @@ mod tests {
             &lines,
             &view,
             Language::English,
+            &SettingsErrors::default(),
         );
         assert!(pixels.contains(&DARK.background));
         assert!(pixels.contains(&DARK.text));
