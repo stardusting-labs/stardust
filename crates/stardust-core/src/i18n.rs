@@ -99,7 +99,6 @@ pub enum Msg {
     SignInReconnecting,
     SignInReconnectingShort,
     SignInBrowserFailed,
-    SignInBrowserFailedNoAddress,
     SignInCopied,
     SignInCopyFailed,
     SignInSignedInTo,
@@ -137,7 +136,7 @@ pub enum Msg {
     SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 123] = [
+pub const ALL_MSGS: [Msg; 122] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -225,7 +224,6 @@ pub const ALL_MSGS: [Msg; 123] = [
     Msg::SignInWaiting,
     Msg::SignInReconnecting,
     Msg::SignInBrowserFailed,
-    Msg::SignInBrowserFailedNoAddress,
     Msg::SignInCopied,
     Msg::SignInCopyFailed,
     Msg::SignInSignedInTo,
@@ -358,8 +356,7 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInWaiting => "Waiting for approval...",
         Msg::SignInReconnecting => "Cannot reach HelloOrbit. Still trying",
         Msg::SignInReconnectingShort => "Still trying to connect",
-        Msg::SignInBrowserFailed => "Could not open a browser. Type the address above",
-        Msg::SignInBrowserFailedNoAddress => "No browser opened. Go to the HelloOrbit account page",
+        Msg::SignInBrowserFailed => "No browser opened. Go to the HelloOrbit account page.",
         Msg::SignInCopied => "Code copied",
         Msg::SignInCopyFailed => "Could not copy. Type the code instead",
         Msg::SignInSignedInTo => "Signed in to",

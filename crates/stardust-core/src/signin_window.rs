@@ -28,8 +28,6 @@ const BASE_LINES: usize = 20;
 /// does not act on a row the user has not seen yet.
 const INPUT_GUARD: Duration = Duration::from_millis(500);
 const SIGNED_IN_CLOSES_AFTER: Duration = Duration::from_secs(2);
-/// An address longer than this many lines is not shown. The Open row says so.
-const MAX_ADDRESS_LINES: usize = 3;
 
 /// What the keychain holds at launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,14 +522,11 @@ impl SignInModel {
                 vec![tr(language, Msg::SignInRequesting).to_string()],
             ),
             Stage::Waiting {
-                code,
-                reconnecting,
-                note,
-                ..
+                reconnecting, note, ..
             } => {
                 let check = tr(language, Msg::SignInCheckYouStarted);
                 let first = if let Some(note) = note {
-                    note_text(*note, drawn_address(code).is_some(), language)
+                    note_text(*note, language)
                 } else {
                     tr(language, Msg::SignInBrowserShowsCode)
                 };
@@ -642,23 +637,15 @@ fn row_text(row: SignInRow, language: Language) -> &'static str {
     )
 }
 
-fn note_text(note: Note, has_address: bool, language: Language) -> &'static str {
+fn note_text(note: Note, language: Language) -> &'static str {
     tr(
         language,
         match note {
-            Note::BrowserFailed if has_address => Msg::SignInBrowserFailed,
-            Note::BrowserFailed => Msg::SignInBrowserFailedNoAddress,
+            Note::BrowserFailed => Msg::SignInBrowserFailed,
             Note::Copied => Msg::SignInCopied,
             Note::CopyFailed => Msg::SignInCopyFailed,
         },
     )
-}
-
-/// The address as drawn, when there is one and it fits. Used only to decide
-/// whether a browser-failure note can point at it.
-fn drawn_address(code: &IssuedCode) -> Option<Vec<String>> {
-    let wrapped = wrap_address(code.address.as_deref()?, COLUMNS);
-    (wrapped.len() <= MAX_ADDRESS_LINES).then_some(wrapped)
 }
 
 /// Break at spaces to fit. A word wider than the window, such as a long host, is
@@ -693,6 +680,7 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
 
 /// Break after a `/` where one is in reach, or at the column limit. The text is
 /// printable ASCII, so a byte is a column.
+#[cfg(test)]
 fn wrap_address(address: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut rest = address;
@@ -1194,23 +1182,35 @@ mod tests {
     #[test]
     fn the_browser_note_names_the_account_page_without_an_address_line() {
         let t0 = Instant::now();
-        let mut model = SignInModel::requesting("helloorbit.app", t0);
-        model.on_code(code(), Duration::from_secs(600), t0);
-        model.note_browser_failed();
-        assert!(line_text(&model, t0)
-            .contains(&"Could not open a browser. Type the address above".to_string()));
-        model.on_code(
-            IssuedCode {
-                user_code: "ABCD-EFGH".to_string(),
-                address: Some(format!("helloorbit.app/{}", "a".repeat(COLUMNS * 4))),
-                open_url: Some("https://helloorbit.app/".to_string()),
-            },
-            Duration::from_secs(600),
-            t0,
-        );
-        model.note_browser_failed();
-        assert!(line_text(&model, t0)
-            .contains(&"No browser opened. Go to the HelloOrbit account page".to_string()));
+        for address in [
+            code().address,
+            Some(format!("helloorbit.app/{}", "a".repeat(COLUMNS * 4))),
+            None,
+        ] {
+            let mut model = SignInModel::requesting("helloorbit.app", t0);
+            model.on_code(
+                IssuedCode {
+                    user_code: "ABCD-EFGH".to_string(),
+                    address,
+                    open_url: Some("https://helloorbit.app/".to_string()),
+                },
+                Duration::from_secs(600),
+                t0,
+            );
+            model.note_browser_failed();
+            let text = line_text(&model, t0);
+            assert!(
+                text.contains(&"No browser opened. Go to the HelloOrbit account page.".to_string())
+            );
+            assert!(
+                !text.iter().any(|line| line.contains("address above")),
+                "{text:?}"
+            );
+            assert!(
+                !text.iter().any(|line| line.contains("helloorbit.app/")),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
@@ -1346,7 +1346,7 @@ mod tests {
         );
         model.note_browser_failed();
         assert!(line_text(&model, t0)
-            .contains(&"Could not open a browser. Type the address above".to_string()));
+            .contains(&"No browser opened. Go to the HelloOrbit account page.".to_string()));
     }
 
     #[test]
