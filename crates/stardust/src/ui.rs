@@ -5,7 +5,7 @@
 //! multiplies by the window scale factor, so text is rasterized at the real
 //! device size rather than scaled up from a bitmap.
 
-use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
+use ab_glyph::{point, Font, FontRef, ScaleFont};
 
 pub const MIN_TARGET: f32 = 32.0;
 

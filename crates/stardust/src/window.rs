@@ -12,8 +12,10 @@ use crate::font::{self, Painter, Pen};
 use crate::inbox::{Inbox, SignInUpdate, UiMsg, Wake};
 use crate::keychain::KeychainTokenStore;
 use crate::live::LivePet;
+use crate::settings_ui;
 use crate::sprites;
 use crate::tray::{tray_text, Tray};
+use crate::ui::{Fonts, DARK, LIGHT};
 use chrono::Utc;
 use stardust_core::a11y::{
     text_scale, BUBBLE_BACKGROUND, BUBBLE_TEXT, SETTINGS_BACKGROUND, SETTINGS_FOCUS_FILL,
@@ -33,8 +35,7 @@ use stardust_core::session_state::{
     Session as SessionModel, SessionDetail, SessionEvent, SessionState,
 };
 use stardust_core::settings::{
-    panel_view, Key, Line, LineKind, SettingsAction, SettingsModel, SettingsView, SignInStage,
-    PANEL_LINES,
+    panel_view, Key, SettingsAction, SettingsModel, SettingsView, SignInStage,
 };
 use stardust_core::signin_window::{
     opens_at_launch, LaunchWindow, SessionRead, SignInAction, SignInLine, SignInLineKind,
@@ -112,6 +113,7 @@ struct SettingsWindow {
     surface: SbSurface,
     model: SettingsModel,
     cursor_y: f64,
+    layout: settings_ui::SettingsLayout,
     /// Clicks before this are dropped: a click just changed the page, and the
     /// second click of a double-click would land on the new one.
     clicks_after: Option<Instant>,
@@ -164,6 +166,7 @@ pub struct PopupApp {
     failure: Option<String>,
     started: bool,
     painter: Painter,
+    fonts: Fonts,
     shift: bool,
     signed_in: bool,
     sign_in: SignInStage,
@@ -213,6 +216,7 @@ pub fn run(session: Session) -> Result<(), RunError> {
         failure: None,
         started: false,
         painter: Painter::new(),
+        fonts: Fonts::new(),
         shift: false,
         signed_in,
         sign_in: SignInStage::Idle,
@@ -406,14 +410,8 @@ impl PopupApp {
         let model = SettingsModel::new(first_run);
         let view = self.settings_view();
         let language = self.language();
-        let mut rows = model.lines(&view, language).len() as u32;
-        if view.panel.is_some() {
-            // The window is not resized while open, so it starts with room
-            // for the tallest integrations page.
-            rows = rows.max(PANEL_LINES as u32);
-        }
-        let scale = text_scale(self.session.live.scale_factor());
-        let (width, height) = settings_size(SETTINGS_COLUMNS, rows, scale);
+        let scale = self.session.live.scale_factor() as f32;
+        let (width, height) = settings_ui::physical_size(scale);
         let monitor = self.monitors.first().copied().unwrap_or(ScreenRect {
             x: 0,
             y: 0,
@@ -435,6 +433,7 @@ impl PopupApp {
                     surface,
                     model,
                     cursor_y: -1.0,
+                    layout: settings_ui::SettingsLayout::default(),
                     clicks_after: None,
                 });
             }
@@ -535,12 +534,35 @@ impl PopupApp {
     fn paint_settings(&mut self) {
         let view = self.settings_view();
         let language = self.language();
-        let scale = text_scale(self.session.live.scale_factor());
+        let scale = self.session.live.scale_factor() as f32;
         let Some(settings) = self.settings.as_mut() else {
             return;
         };
+        if resize_surface(&mut settings.surface).is_err() {
+            return;
+        }
+        let theme = match settings.surface.window().theme() {
+            Some(winit::window::Theme::Dark) => DARK,
+            _ => LIGHT,
+        };
+        let Ok(mut buffer) = settings.surface.buffer_mut() else {
+            return;
+        };
+        let width = buffer.width().get();
+        let height = buffer.height().get();
         let lines = settings.model.lines(&view, language);
-        paint_settings(&mut settings.surface, &self.painter, &lines, scale);
+        settings.layout = settings_ui::paint_settings(
+            &mut buffer,
+            width,
+            height,
+            scale,
+            theme,
+            &self.fonts,
+            &lines,
+            &view,
+            language,
+        );
+        let _ = buffer.present();
     }
 
     fn on_settings_key(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
@@ -1866,46 +1888,6 @@ fn centered(monitor: ScreenRect, width: u32, height: u32) -> ScreenPoint {
     let x = monitor.x + (i64::from(monitor.width) - i64::from(width)).max(0) as i32 / 2;
     let y = monitor.y + (i64::from(monitor.height) - i64::from(height)).max(0) as i32 / 2;
     ScreenPoint { x, y }
-}
-
-fn paint_settings(surface: &mut SbSurface, painter: &Painter, lines: &[Line], scale: u32) {
-    if resize_surface(surface).is_err() {
-        return;
-    }
-    let Ok(mut buffer) = surface.buffer_mut() else {
-        return;
-    };
-    let width = buffer.width().get();
-    let height = buffer.height().get();
-    for pixel in buffer.iter_mut() {
-        *pixel = SETTINGS_BACKGROUND;
-    }
-    let pad = font::PAD * scale / 2;
-    for (index, line) in lines.iter().enumerate() {
-        let top = pad + index as u32 * line_height(scale);
-        let color = match (line.kind, line.focused) {
-            (_, true) => {
-                let fill_top = top.saturating_sub(LINE_GAP * scale / 2);
-                let fill_bottom = (fill_top + line_height(scale)).min(height);
-                for y in fill_top..fill_bottom {
-                    for x in pad / 2..width.saturating_sub(pad / 2) {
-                        buffer[(y * width + x) as usize] = SETTINGS_FOCUS_FILL;
-                    }
-                }
-                SETTINGS_FOCUS_TEXT
-            }
-            (LineKind::Info | LineKind::Hint, false) => SETTINGS_MUTED_TEXT,
-            (LineKind::Title | LineKind::Row(_) | LineKind::Panel(_), false) => SETTINGS_TEXT,
-        };
-        let pen = Pen {
-            x: pad as i32,
-            y: top as i32,
-            color,
-            scale,
-        };
-        painter.draw(&mut buffer, width, &line.text, pen, SETTINGS_COLUMNS);
-    }
-    let _ = buffer.present();
 }
 
 fn paint_sign_in(surface: &mut SbSurface, painter: &Painter, lines: &[SignInLine], scale: u32) {

@@ -30,6 +30,7 @@ mod mock_orbit;
 mod notify;
 mod oauth;
 mod routing;
+mod settings_ui;
 mod signin;
 mod sprites;
 #[cfg(test)]

@@ -32,6 +32,7 @@ pub enum Msg {
     RowPetSkin,
     RowPetSize,
     RowDone,
+    ChangesSaveHint,
     On,
     Off,
     SignedIn,
@@ -51,6 +52,7 @@ pub enum Msg {
     TestSent,
     TestFailed,
     RowIntegrations,
+    Open,
     PanelTitle,
     PanelIntro,
     PanelWaiting,
@@ -120,7 +122,7 @@ pub enum Msg {
     SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 107] = [
+pub const ALL_MSGS: [Msg; 109] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -142,6 +144,7 @@ pub const ALL_MSGS: [Msg; 107] = [
     Msg::RowPetSkin,
     Msg::RowPetSize,
     Msg::RowDone,
+    Msg::ChangesSaveHint,
     Msg::On,
     Msg::Off,
     Msg::SignedIn,
@@ -161,6 +164,7 @@ pub const ALL_MSGS: [Msg; 107] = [
     Msg::TestSent,
     Msg::TestFailed,
     Msg::RowIntegrations,
+    Msg::Open,
     Msg::PanelTitle,
     Msg::PanelIntro,
     Msg::PanelWaiting,
@@ -259,6 +263,7 @@ fn english(msg: Msg) -> &'static str {
         Msg::RowPetSkin => "Pet",
         Msg::RowPetSize => "Size",
         Msg::RowDone => "Done",
+        Msg::ChangesSaveHint => "Changes save automatically.",
         Msg::On => "on",
         Msg::Off => "off",
         Msg::SignedIn => "Signed in",
@@ -278,6 +283,7 @@ fn english(msg: Msg) -> &'static str {
         Msg::TestSent => "Test sent",
         Msg::TestFailed => "Test did not go through",
         Msg::RowIntegrations => "Integrations...",
+        Msg::Open => "Open",
         Msg::PanelTitle => "Integrations",
         Msg::PanelIntro => "Alerts go only to integrations turned on here",
         Msg::PanelWaiting => "Some wait for your consent and send nothing yet",
