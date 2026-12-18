@@ -697,6 +697,12 @@ impl SettingsModel {
             Screen::Main => self.main_lines(view, language),
             Screen::Choice { row, focus } => {
                 let mut lines = self.main_lines(view, language);
+                // The open menu owns the only focus ring. The row keeps its
+                // logical focus for the return trip, but two rings at once
+                // make the current target hard to see.
+                for line in &mut lines {
+                    line.show_focus = false;
+                }
                 let options = choice_options(row, view, language);
                 let focus = focus.min(options.len().saturating_sub(1));
                 for (index, option) in options.iter().enumerate() {
@@ -784,49 +790,28 @@ impl SettingsModel {
         lines
     }
 
-    /// Short description of the focused row for the window title, which the
-    /// OS exposes to assistive technology.
+    /// Window title for the OS and assistive technology. It stays with the
+    /// app rather than repeating the page heading or naming the focused row.
+    /// The consent page keeps its payload text, without the question that is
+    /// already drawn as the heading.
     pub fn focus_label(&self, view: &SettingsView, language: Language) -> String {
-        if self.screen == Screen::Main {
-            return format!(
-                "{} - {}",
-                tr(language, Msg::SettingsTitle),
-                row_text(self.focused(), view, language)
-            );
+        // The product name is enough on ordinary pages. A page heading is
+        // already visible, and a focused control belongs to the page, not the
+        // task switcher.
+        let app = "Stardust";
+        if !matches!(self.screen, Screen::Consent { .. }) {
+            return app.to_string();
         }
         let lines = self.lines(view, language);
-        let settings = tr(language, Msg::SettingsTitle);
-        let Some(at) = lines.iter().position(|line| line.focused) else {
-            return settings.to_string();
-        };
-        let focused = lines[at].text.trim_start_matches("> ").trim();
-        if matches!(self.screen, Screen::Consent { .. }) {
-            // The consent page's wording has to reach a screen reader too.
-            let question: Vec<&str> = lines
-                .iter()
-                .filter(|line| matches!(line.kind, LineKind::Title | LineKind::Info))
-                .map(|line| line.text.as_str())
-                .collect();
-            return format!("{settings} - {} - {focused}", question.join(" "));
-        }
-        match lines.get(at + 1) {
-            Some(next) if next.kind == LineKind::Info => {
-                let mut label = format!("{settings} - {focused} - {}", next.text.trim());
-                let failed_test = match lines.get(at).map(|line| line.kind) {
-                    Some(LineKind::Panel(PanelRow::Toggle(index))) => view
-                        .panel
-                        .as_ref()
-                        .and_then(|panel| panel.entries.get(index))
-                        .is_some_and(|entry| entry.status == tr(language, Msg::TestFailed)),
-                    _ => false,
-                };
-                if failed_test {
-                    label.push_str(" - ");
-                    label.push_str(tr(language, Msg::TestFailedDetail));
-                }
-                label
-            }
-            _ => format!("{settings} - {focused}"),
+        let payload: Vec<&str> = lines
+            .iter()
+            .filter(|line| line.kind == LineKind::Info)
+            .map(|line| line.text.as_str())
+            .collect();
+        if payload.is_empty() {
+            app.to_string()
+        } else {
+            format!("{app} - {}", payload.join(" "))
         }
     }
 }
@@ -1196,7 +1181,7 @@ fn step(row: Row, view: &SettingsView, forward: bool) -> SettingsAction {
 #[cfg(test)]
 mod tests {
     use super::{
-        Key, LineKind, Row, SettingsAction, SettingsModel, SettingsView, SignInStage, ROWS,
+        Key, Line, LineKind, Row, SettingsAction, SettingsModel, SettingsView, SignInStage, ROWS,
     };
     use crate::copy::find_disallowed_copy;
     use crate::i18n::Language;
@@ -1342,6 +1327,42 @@ mod tests {
     }
 
     #[test]
+    fn an_open_choice_draws_only_the_menu_focus_ring() {
+        let mut view = view();
+        view.signed_in = true;
+        let mut model = SettingsModel::new(false);
+        model.handle_key(Key::Down, &view);
+        assert_eq!(
+            model.handle_key(Key::Activate, &view),
+            SettingsAction::Moved
+        );
+        let lines = model.lines(&view, Language::English);
+        let rings: Vec<&Line> = lines.iter().filter(|line| line.show_focus).collect();
+        assert_eq!(rings.len(), 1, "{rings:?}");
+        assert!(matches!(rings[0].kind, LineKind::Choice(_)));
+        assert!(lines
+            .iter()
+            .filter(|line| matches!(line.kind, LineKind::Row(_)))
+            .all(|line| !line.show_focus));
+        assert!(lines
+            .iter()
+            .any(|line| line.kind == LineKind::Row(Row::CheckEvery) && line.focused));
+    }
+
+    #[test]
+    fn the_window_title_stays_with_the_app_as_focus_moves() {
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        let title = model.focus_label(&view, Language::English);
+        assert_eq!(title, "Stardust");
+        for key in [Key::Tab, Key::Down, Key::End, Key::Home] {
+            model.handle_key(key, &view);
+            assert_eq!(model.focus_label(&view, Language::English), title);
+        }
+        assert_ne!(title, model.lines(&view, Language::English)[0].text);
+    }
+
+    #[test]
     fn lines_mark_focus_with_text_and_show_the_user_code() {
         let mut view = view();
         view.sign_in = SignInStage::Waiting {
@@ -1368,9 +1389,7 @@ mod tests {
                 line.text.chars().count()
             );
         }
-        assert!(model
-            .focus_label(&view, Language::English)
-            .starts_with("Stardust settings - Sign in to HelloOrbit"));
+        assert_eq!(model.focus_label(&view, Language::English), "Stardust");
     }
 
     #[test]
@@ -1590,8 +1609,8 @@ mod tests {
             assert_eq!(found[6].kind, LineKind::Hint);
             assert_fits(&found);
             let label = model.focus_label(&on, Language::English);
-            assert!(label.contains("[on] Slack: ops"), "{label}");
-            assert!(label.contains("Retry pending"), "{label}");
+            assert_eq!(label, "Stardust");
+            assert!(!label.contains("Send alerts to"));
         }
 
         #[test]

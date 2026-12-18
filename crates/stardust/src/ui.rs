@@ -227,13 +227,18 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn fill_rect(&mut self, rect: Rect, color: u32) {
+        self.tint_rect(rect, color, 1.0);
+    }
+
+    /// Blend one existing colour over the pixels already in the frame.
+    pub(crate) fn tint_rect(&mut self, rect: Rect, color: u32, alpha: f32) {
         let left = self.physical(rect.x).floor().max(0.0) as i32;
         let top = self.physical(rect.y).floor().max(0.0) as i32;
         let right = self.physical(rect.right()).ceil() as i32;
         let bottom = self.physical(rect.bottom()).ceil() as i32;
         for y in top..bottom {
             for x in left..right {
-                self.blend_pixel(x, y, color, 1.0);
+                self.blend_pixel(x, y, color, alpha);
             }
         }
     }

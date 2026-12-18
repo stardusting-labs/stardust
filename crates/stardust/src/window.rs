@@ -109,12 +109,21 @@ fn sign_in_stage_for(session: Option<&SessionModel>, phase: &FlowPhase) -> SignI
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsPress {
+    Close,
+    Back,
+    Line(usize),
+}
+
 struct SettingsWindow {
     surface: SbSurface,
     model: SettingsModel,
     cursor_x: f32,
     cursor_y: f32,
     layout: settings_ui::SettingsLayout,
+    /// The target under the pointer when the button went down.
+    pressed: Option<SettingsPress>,
     /// Clicks before this are dropped: a click just changed the page, and the
     /// second click of a double-click would land on the new one.
     clicks_after: Option<Instant>,
@@ -123,6 +132,64 @@ struct SettingsWindow {
 /// How long after a click changes the page another click is dropped. About
 /// the usual double-click interval.
 const PAGE_CHANGE_CLICK_GUARD: Duration = Duration::from_millis(500);
+
+fn cursor_known(x: f32, y: f32) -> bool {
+    x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0
+}
+
+fn settings_press_at(settings: &SettingsWindow) -> Option<SettingsPress> {
+    if !cursor_known(settings.cursor_x, settings.cursor_y) {
+        return None;
+    }
+    if settings
+        .layout
+        .close
+        .is_some_and(|rect| rect.contains(settings.cursor_x, settings.cursor_y))
+    {
+        return Some(SettingsPress::Close);
+    }
+    if settings
+        .layout
+        .back
+        .is_some_and(|rect| rect.contains(settings.cursor_x, settings.cursor_y))
+    {
+        return Some(SettingsPress::Back);
+    }
+    settings
+        .layout
+        .hit(settings.cursor_x, settings.cursor_y)
+        .map(SettingsPress::Line)
+}
+
+fn sign_in_press_at(window: &SignInWindow) -> Option<SignInPress> {
+    if !cursor_known(window.cursor_x, window.cursor_y) {
+        return None;
+    }
+    if window
+        .layout
+        .close
+        .is_some_and(|rect| rect.contains(window.cursor_x, window.cursor_y))
+    {
+        return Some(SignInPress::Close);
+    }
+    window
+        .layout
+        .hit(window.cursor_x, window.cursor_y)
+        .map(SignInPress::Line)
+}
+
+fn released_target<T: Copy + PartialEq>(pressed: Option<T>, released: Option<T>) -> Option<T> {
+    match (pressed, released) {
+        (Some(pressed), Some(released)) if pressed == released => Some(pressed),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignInPress {
+    Close,
+    Line(usize),
+}
 
 /// The launch sign-in window. It only draws: polling stays on the check timer.
 struct SignInWindow {
@@ -133,6 +200,8 @@ struct SignInWindow {
     cursor_x: f32,
     cursor_y: f32,
     layout: sign_in_ui::SignInLayout,
+    /// The target under the pointer when the button went down.
+    pressed: Option<SignInPress>,
     /// Made on the first Copy. On Linux the copied text is served from here,
     /// so it stays until this window closes.
     clipboard: Option<arboard::Clipboard>,
@@ -475,6 +544,7 @@ impl PopupApp {
                     cursor_x: -1.0,
                     cursor_y: -1.0,
                     layout: settings_ui::SettingsLayout::default(),
+                    pressed: None,
                     clicks_after: None,
                 });
             }
@@ -612,7 +682,8 @@ impl PopupApp {
         let width = buffer.width().get();
         let height = buffer.height().get();
         let lines = settings.model.lines(&view, language);
-        settings.layout = settings_ui::paint_settings(
+        let hovered = settings.layout.hit(settings.cursor_x, settings.cursor_y);
+        settings.layout = settings_ui::paint_settings_with_hover(
             &mut buffer,
             width,
             height,
@@ -623,6 +694,7 @@ impl PopupApp {
             &view,
             language,
             &self.settings_errors,
+            hovered,
         );
         let _ = buffer.present();
     }
@@ -674,49 +746,75 @@ impl PopupApp {
         }
     }
 
-    fn on_settings_click(&mut self, event_loop: &ActiveEventLoop) {
-        let view = self.settings_view();
-        let language = self.language();
+    fn press_settings(&mut self) {
         let Some(settings) = self.settings.as_mut() else {
             return;
         };
-        if settings
-            .layout
-            .close
-            .is_some_and(|rect| rect.contains(settings.cursor_x, settings.cursor_y))
-        {
-            self.close_settings();
-            return;
+        if cursor_known(settings.cursor_x, settings.cursor_y) {
+            settings.model.pointer_down();
+            settings.pressed = settings_press_at(settings);
+        } else {
+            settings.pressed = None;
         }
-        if settings
-            .layout
-            .back
-            .is_some_and(|rect| rect.contains(settings.cursor_x, settings.cursor_y))
-        {
-            let lines = settings.model.lines(&view, language);
-            let Some(index) = lines
-                .iter()
-                .position(|line| line.kind == LineKind::Panel(PanelRow::Back))
-            else {
-                return;
-            };
-            let action = settings.model.click(index, &view);
-            self.apply_settings(event_loop, action);
-            return;
-        }
-        let Some(index) = settings.layout.hit(settings.cursor_x, settings.cursor_y) else {
+        self.redraw_settings();
+    }
+
+    fn release_settings(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(settings) = self.settings.as_ref() else {
             return;
         };
-        let now = Instant::now();
-        if settings.clicks_after.is_some_and(|after| now < after) {
-            return;
+        let pressed = settings.pressed;
+        let released = settings_press_at(settings);
+        if let Some(settings) = self.settings.as_mut() {
+            settings.pressed = None;
         }
-        let before = settings.model.page_marker();
-        let action = settings.model.click(index, &view);
-        if settings.model.page_marker() != before {
-            settings.clicks_after = Some(now + PAGE_CHANGE_CLICK_GUARD);
+        if let Some(target) = released_target(pressed, released) {
+            self.activate_settings_target(event_loop, target);
         }
-        self.apply_settings(event_loop, action);
+        self.redraw_settings();
+    }
+
+    fn activate_settings_target(&mut self, event_loop: &ActiveEventLoop, target: SettingsPress) {
+        let view = self.settings_view();
+        let language = self.language();
+        match target {
+            SettingsPress::Close => {
+                self.close_settings();
+            }
+            SettingsPress::Back => {
+                let Some(settings) = self.settings.as_ref() else {
+                    return;
+                };
+                let lines = settings.model.lines(&view, language);
+                let Some(index) = lines
+                    .iter()
+                    .position(|line| line.kind == LineKind::Panel(PanelRow::Back))
+                else {
+                    return;
+                };
+                let action = self
+                    .settings
+                    .as_mut()
+                    .map(|settings| settings.model.click(index, &view))
+                    .unwrap_or(SettingsAction::None);
+                self.apply_settings(event_loop, action);
+            }
+            SettingsPress::Line(index) => {
+                let Some(settings) = self.settings.as_mut() else {
+                    return;
+                };
+                let now = Instant::now();
+                if settings.clicks_after.is_some_and(|after| now < after) {
+                    return;
+                }
+                let before = settings.model.page_marker();
+                let action = settings.model.click(index, &view);
+                if settings.model.page_marker() != before {
+                    settings.clicks_after = Some(now + PAGE_CHANGE_CLICK_GUARD);
+                }
+                self.apply_settings(event_loop, action);
+            }
+        }
     }
 
     fn request_settings_test(live: &LivePet, id: &str) -> bool {
@@ -1005,6 +1103,7 @@ impl PopupApp {
                     cursor_x: -1.0,
                     cursor_y: -1.0,
                     layout: sign_in_ui::SignInLayout::default(),
+                    pressed: None,
                     clipboard: None,
                     title,
                     next_tick: None,
@@ -1114,23 +1213,45 @@ impl PopupApp {
         self.redraw_sign_in_window();
     }
 
-    fn on_sign_in_window_click(&mut self, event_loop: &ActiveEventLoop) {
+    fn press_sign_in_window(&mut self) {
         let Some(window) = self.sign_in_window.as_mut() else {
             return;
         };
-        if window
-            .layout
-            .close
-            .is_some_and(|rect| rect.contains(window.cursor_x, window.cursor_y))
-        {
-            self.close_sign_in_window(event_loop);
-            return;
+        if cursor_known(window.cursor_x, window.cursor_y) {
+            window.model.pointer_down();
+            window.pressed = sign_in_press_at(window);
+        } else {
+            window.pressed = None;
         }
-        let Some(index) = window.layout.hit(window.cursor_x, window.cursor_y) else {
+        self.redraw_sign_in_window();
+    }
+
+    fn release_sign_in_window(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(window) = self.sign_in_window.as_ref() else {
             return;
         };
-        let action = window.model.click(index, Instant::now());
-        self.apply_sign_in_window(event_loop, action);
+        let pressed = window.pressed;
+        let released = sign_in_press_at(window);
+        if let Some(window) = self.sign_in_window.as_mut() {
+            window.pressed = None;
+        }
+        if let Some(target) = released_target(pressed, released) {
+            self.activate_sign_in_target(event_loop, target);
+        }
+        self.redraw_sign_in_window();
+    }
+
+    fn activate_sign_in_target(&mut self, event_loop: &ActiveEventLoop, target: SignInPress) {
+        match target {
+            SignInPress::Close => self.close_sign_in_window(event_loop),
+            SignInPress::Line(index) => {
+                let Some(window) = self.sign_in_window.as_mut() else {
+                    return;
+                };
+                let action = window.model.click(index, Instant::now());
+                self.apply_sign_in_window(event_loop, action);
+            }
+        }
     }
 
     fn apply_sign_in_window(&mut self, event_loop: &ActiveEventLoop, action: SignInAction) {
@@ -1776,21 +1897,27 @@ impl ApplicationHandler<Wake> for PopupApp {
                         (window.cursor_x, window.cursor_y) = logical_cursor(position, scale);
                     }
                 }
+                WindowEvent::CursorLeft { .. } => {
+                    if let Some(window) = self.sign_in_window.as_mut() {
+                        window.cursor_x = -1.0;
+                        window.cursor_y = -1.0;
+                        window.pressed = None;
+                    }
+                }
                 WindowEvent::ScaleFactorChanged { .. } => {
                     self.redraw_sign_in_window();
                 }
                 WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
+                    state,
                     button: MouseButton::Left,
                     ..
-                } => {
-                    if let Some(window) = self.sign_in_window.as_mut() {
-                        window.model.pointer_down();
+                } => match state {
+                    ElementState::Pressed => {
+                        self.press_sign_in_window();
+                        self.drag_sign_in_title();
                     }
-                    self.drag_sign_in_title();
-                    self.on_sign_in_window_click(event_loop);
-                    self.redraw_sign_in_window();
-                }
+                    ElementState::Released => self.release_sign_in_window(event_loop),
+                },
                 _ => {}
             }
             return;
@@ -1811,22 +1938,30 @@ impl ApplicationHandler<Wake> for PopupApp {
                         let scale = window_scale(settings.surface.window());
                         (settings.cursor_x, settings.cursor_y) = logical_cursor(position, scale);
                     }
+                    self.redraw_settings();
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    if let Some(settings) = self.settings.as_mut() {
+                        settings.cursor_x = -1.0;
+                        settings.cursor_y = -1.0;
+                        settings.pressed = None;
+                    }
+                    self.redraw_settings();
                 }
                 WindowEvent::ScaleFactorChanged { .. } => {
                     self.redraw_settings();
                 }
                 WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
+                    state,
                     button: MouseButton::Left,
                     ..
-                } => {
-                    if let Some(settings) = self.settings.as_mut() {
-                        settings.model.pointer_down();
+                } => match state {
+                    ElementState::Pressed => {
+                        self.press_settings();
+                        self.drag_settings_title();
                     }
-                    self.drag_settings_title();
-                    self.on_settings_click(event_loop);
-                    self.redraw_settings();
-                }
+                    ElementState::Released => self.release_settings(event_loop),
+                },
                 _ => {}
             }
             return;
@@ -2173,7 +2308,10 @@ fn centered(monitor: ScreenRect, width: u32, height: u32) -> ScreenPoint {
 
 #[cfg(test)]
 mod tests {
-    use super::{centered, logical_cursor, save_config_change, sign_in_stage_for, PopupApp};
+    use super::{
+        centered, cursor_known, logical_cursor, released_target, save_config_change,
+        sign_in_stage_for, PopupApp,
+    };
     use crate::live::LivePet;
     use crate::ui::{Theme, DARK, LIGHT};
     use stardust_core::connect::{FlowPhase, IssuedCode};
@@ -2269,6 +2407,19 @@ mod tests {
             &lines,
         );
         (buffer, width, height, layout)
+    }
+
+    #[test]
+    fn a_mouse_action_needs_release_on_the_pressed_target() {
+        assert_eq!(released_target(Some(7), Some(7)), Some(7));
+        assert_eq!(released_target(Some(7), Some(8)), None);
+        assert_eq!(released_target(Some(7), None), None);
+        assert_eq!(released_target(None, Some(7)), None);
+        assert!(cursor_known(0.0, 0.0));
+        assert!(cursor_known(24.0, 52.0));
+        assert!(!cursor_known(-1.0, 20.0));
+        assert!(!cursor_known(f32::NAN, 20.0));
+        assert!(!cursor_known(f32::INFINITY, 20.0));
     }
 
     #[test]

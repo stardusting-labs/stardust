@@ -578,8 +578,14 @@ impl SignInModel {
             ),
             Stage::Ended(SignInEnd::Expired) => {
                 let lifetime = self.code_lifetime.map_or_else(
-                    || "Get a new code to continue.".to_string(),
-                    |lifetime| format!("Codes last {}.", plain_duration(lifetime)),
+                    || tr(language, Msg::SignInGetNewCode).to_string(),
+                    |lifetime| {
+                        tr(language, Msg::SignInCodeLifetime).replacen(
+                            "{}",
+                            &plain_duration(lifetime),
+                            1,
+                        )
+                    },
                 );
                 (tr(language, Msg::SignInExpired).to_string(), vec![lifetime])
             }
@@ -1022,7 +1028,7 @@ mod tests {
         model.on_connection("ABCD-EFGH", false);
         assert_eq!(
             model.title(ENGLISH),
-            "Stardust sign-in - Enter code ABCD-EFGH - Cannot reach HelloOrbit. Still trying"
+            "Stardust sign-in - Enter code ABCD-EFGH - Cannot reach HelloOrbit. Still trying."
         );
         model.on_end(SignInEnd::Denied, t0);
         assert_eq!(
@@ -1420,7 +1426,7 @@ mod tests {
                 .count()
         };
         assert_eq!(rows(&before), rows(&after));
-        assert!(line_text(&model, t0).contains(&"Code copied".to_string()));
+        assert!(line_text(&model, t0).contains(&"Code copied.".to_string()));
         model.note_copied(false);
         assert!(line_text(&model, t0)
             .contains(&"Could not copy. Type the code on the HelloOrbit page.".to_string()));

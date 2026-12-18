@@ -97,6 +97,8 @@ pub enum Msg {
     SignInOpenAccountPage,
     SignInAddressTooLong,
     SignInExpiresIn,
+    SignInGetNewCode,
+    SignInCodeLifetime,
     SignInWaiting,
     SignInReconnecting,
     SignInReconnectingShort,
@@ -140,7 +142,7 @@ pub enum Msg {
     SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 126] = [
+pub const ALL_MSGS: [Msg; 128] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -227,6 +229,8 @@ pub const ALL_MSGS: [Msg; 126] = [
     Msg::SignInOpenAccountPage,
     Msg::SignInAddressTooLong,
     Msg::SignInExpiresIn,
+    Msg::SignInGetNewCode,
+    Msg::SignInCodeLifetime,
     Msg::SignInWaiting,
     Msg::SignInReconnecting,
     Msg::SignInBrowserFailed,
@@ -307,7 +311,7 @@ fn english(msg: Msg) -> &'static str {
         Msg::NotSignedIn => "Not signed in",
         Msg::WaitingForApproval => "Enter this code on the HelloOrbit account page",
         Msg::AccountCode => "HelloOrbit account code",
-        Msg::SignInFailed => "Sign-in did not finish. Try again",
+        Msg::SignInFailed => "Sign-in did not finish. Try again.",
         Msg::KeysHint => "Arrows move. Enter selects. Esc closes.",
         Msg::SkinAstronaut => "Astronaut",
         Msg::SkinStar => "Star",
@@ -363,11 +367,13 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInOpenAccountPage => "Open the HelloOrbit account page in your browser.",
         Msg::SignInAddressTooLong => "The address is too long to show. Use the Open row.",
         Msg::SignInExpiresIn => "Code expires in",
+        Msg::SignInGetNewCode => "Get a new code to continue.",
+        Msg::SignInCodeLifetime => "Codes last {}.",
         Msg::SignInWaiting => "Waiting for approval...",
-        Msg::SignInReconnecting => "Cannot reach HelloOrbit. Still trying",
-        Msg::SignInReconnectingShort => "Still trying to connect",
+        Msg::SignInReconnecting => "Cannot reach HelloOrbit. Still trying.",
+        Msg::SignInReconnectingShort => "Still trying to connect.",
         Msg::SignInBrowserFailed => "No browser opened. Go to the HelloOrbit account page.",
-        Msg::SignInCopied => "Code copied",
+        Msg::SignInCopied => "Code copied.",
         Msg::SignInCopyFailed => "Could not copy. Type the code on the HelloOrbit page.",
         Msg::SignInSignedInTo => "Signed in to",
         Msg::SignInDeniedHeading => "Sign-in was not approved",
@@ -404,7 +410,7 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInKeysClose => "Arrows move. Enter selects. Esc closes.",
         Msg::SignInKeysRequesting => "Esc cancels.",
         Msg::SignOutFailed => "Could not sign out",
-        Msg::SignOutFailedHint => "The keychain still holds the sign-in",
+        Msg::SignOutFailedHint => "The keychain still holds the sign-in.",
         Msg::SessionEnds => "Session ends",
         Msg::SessionLimitHint => "5 min max. Sign in again after.",
         Msg::SessionLimitOnly => "Sessions last 5 min. Sign in again after they end.",
@@ -427,8 +433,38 @@ pub fn every(language: Language, interval_label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{every, tr, Language, ALL_MSGS};
+    use super::{every, tr, Language, Msg, ALL_MSGS};
     use crate::copy::find_disallowed_copy;
+
+    #[test]
+    fn sign_in_sentences_end_with_a_full_stop() {
+        for msg in [
+            Msg::SignInBrowserShowsCode,
+            Msg::SignInCheckYouStarted,
+            Msg::SignInOpenAccountPage,
+            Msg::SignInAddressTooLong,
+            Msg::SignInGetNewCode,
+            Msg::SignInCodeLifetime,
+            Msg::SignInReconnecting,
+            Msg::SignInReconnectingShort,
+            Msg::SignInBrowserFailed,
+            Msg::SignInCopied,
+            Msg::SignInCopyFailed,
+            Msg::SignInDeniedDetail,
+            Msg::SignInUnavailable,
+            Msg::SignInUnavailableDetail,
+            Msg::SignInOfflineDetail,
+            Msg::SignInKeychainFailedDetail,
+            Msg::SignInKeychainUnreadableDetail,
+            Msg::SignInKeychainUnavailableDetail,
+            Msg::SignInSignedInDetail,
+            Msg::SignInFailed,
+            Msg::SignOutFailedHint,
+        ] {
+            let text = tr(Language::English, msg);
+            assert!(text.ends_with('.'), "{msg:?} has no full stop: {text}");
+        }
+    }
 
     #[test]
     fn every_message_has_english_text() {

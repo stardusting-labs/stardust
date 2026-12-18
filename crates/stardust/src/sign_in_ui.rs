@@ -297,7 +297,18 @@ fn paint_quiet_link(canvas: &mut Canvas<'_>, fonts: &Fonts, text: &str, rect: Re
         width + 16.0,
         rect.h,
     );
-    canvas.button(fonts, link, text, ButtonKind::Quiet, focused);
+    canvas.button(fonts, link, text, ButtonKind::Quiet, false);
+    if focused {
+        // The hit rectangle has six pixels of slack above and below. The
+        // focus ring belongs to the visible line, so it stays clear of the
+        // primary button above.
+        canvas.focus_ring(Rect::new(
+            link.x,
+            link.y + 6.0,
+            link.w,
+            (link.h - 12.0).max(0.0),
+        ));
+    }
 }
 
 /// Paint the whole sign-in window and return the matching hit layout.
@@ -365,8 +376,8 @@ pub fn paint_sign_in(
 #[cfg(test)]
 mod tests {
     use super::{
-        layout_sign_in_with_fonts, logical_height_for_lines, paint_sign_in, TargetKind,
-        LOGICAL_HEIGHT, LOGICAL_WIDTH, SIGNED_IN_HEIGHT,
+        layout_sign_in_with_fonts, logical_height_for_lines, paint_sign_in,
+        physical_size_for_height, TargetKind, LOGICAL_HEIGHT, LOGICAL_WIDTH, SIGNED_IN_HEIGHT,
     };
     use crate::ui::{contrast_ratio, Fonts, DARK, LIGHT};
     use stardust_core::connect::IssuedCode;
@@ -469,6 +480,43 @@ mod tests {
                 assert!(
                     target.rect.bottom() <= logical_height_for_lines(&lines, &Fonts::new()),
                     "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_copy_focus_ring_clears_the_primary_button() {
+        let now = Instant::now();
+        let mut model = waiting(now);
+        model.handle_key(Key::Tab, now + Duration::from_secs(1));
+        assert_eq!(model.focused(), Some(SignInRow::Copy));
+        let lines = model.lines(now, Language::English);
+        let fonts = Fonts::new();
+        let (width, height) =
+            physical_size_for_height(1.0, logical_height_for_lines(&lines, &fonts));
+        let mut pixels = vec![0; (width * height) as usize];
+        let layout = paint_sign_in(&mut pixels, width, height, 1.0, LIGHT, &fonts, &lines);
+        let primary = lines
+            .iter()
+            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Open))
+            .and_then(|index| layout.target_for_line(index))
+            .unwrap()
+            .rect;
+        let copy = lines
+            .iter()
+            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Copy))
+            .unwrap();
+        let copy_target = layout.target_for_line(copy).unwrap().rect;
+        let copy_visible = layout.rect_for_line(copy).unwrap();
+        assert_eq!((primary.y, primary.h), (306.0, 44.0));
+        assert_eq!((copy_target.y, copy_visible.y), (360.0, 366.0));
+        for y in (primary.bottom() as u32 + 2)..(copy_visible.y as u32 - 4) {
+            for x in (copy_target.x as u32 + 2)..(copy_target.right() as u32 - 2) {
+                assert_ne!(
+                    pixels[(y * width + x) as usize],
+                    LIGHT.focus,
+                    "focus reaches the button at {x},{y}"
                 );
             }
         }

@@ -336,8 +336,38 @@ fn choice_row(lines: &[Line]) -> Option<Row> {
         })
 }
 
+fn choice_popup_rect(lines: &[Line], targets: &[Target], height: f32, row: Row) -> Option<Rect> {
+    let anchor = choice_anchor(lines, targets, row)?;
+    let count = lines
+        .iter()
+        .filter(|line| matches!(line.kind, LineKind::Choice(_)))
+        .count();
+    if count == 0 {
+        return None;
+    }
+    let popup_h = count as f32 * 36.0 + 8.0;
+    let mut y = anchor.bottom() + 4.0;
+    if y + popup_h > height - 8.0 {
+        y = (anchor.y - 4.0 - popup_h).max(TITLE_HEIGHT + 4.0);
+    }
+    Some(Rect::new(anchor.right() - 188.0, y, 188.0, popup_h))
+}
+
+fn rects_overlap(first: Rect, second: Rect) -> bool {
+    first.x < second.right()
+        && first.right() > second.x
+        && first.y < second.bottom()
+        && first.bottom() > second.y
+}
+
+/// A popup covers only the rows below or above it. Values under that cover
+/// are skipped rather than left as half-visible text at the menu edge.
+fn choice_value_visible(popup: Option<Rect>, row: Rect) -> bool {
+    !popup.is_some_and(|popup| rects_overlap(popup, row))
+}
+
 fn layout_choices(lines: &[Line], targets: &mut Vec<Target>, height: f32, row: Row) {
-    let Some(anchor) = choice_anchor(lines, targets, row) else {
+    let Some(_anchor) = choice_anchor(lines, targets, row) else {
         return;
     };
     let count = lines
@@ -347,12 +377,8 @@ fn layout_choices(lines: &[Line], targets: &mut Vec<Target>, height: f32, row: R
     if count == 0 {
         return;
     }
-    let popup_h = count as f32 * 36.0 + 8.0;
-    let mut y = anchor.bottom() + 4.0;
-    if y + popup_h > height - 8.0 {
-        y = (anchor.y - 4.0 - popup_h).max(TITLE_HEIGHT + 4.0);
-    }
-    let popup = Rect::new(anchor.right() - 188.0, y, 188.0, popup_h);
+    let popup =
+        choice_popup_rect(lines, targets, height, row).expect("the anchor was checked above");
     for (index, line) in lines.iter().enumerate() {
         if let LineKind::Choice(_) = line.kind {
             targets.push(Target {
@@ -562,6 +588,23 @@ fn muted_style(theme: Theme) -> TextStyle {
     TextStyle::new(13.0, theme.muted)
 }
 
+/// Keyboard focus stays at the row edge. Move the contents in instead, so the
+/// ring never runs through a label, value, switch, or chevron.
+fn focus_content_inset(line: &Line) -> f32 {
+    if line.show_focus {
+        8.0
+    } else {
+        0.0
+    }
+}
+
+fn paint_hover(canvas: &mut Canvas<'_>, rect: Rect, index: usize, hovered: Option<usize>) {
+    if hovered == Some(index) {
+        let color = canvas.theme.border;
+        canvas.fill_rect(rect, color);
+    }
+}
+
 fn row_label(row: Row, language: Language) -> &'static str {
     match row {
         Row::CheckEvery => tr(language, Msg::RowCheckEvery),
@@ -637,44 +680,51 @@ fn paint_account(
     rect: Rect,
 ) {
     let theme = canvas.theme;
+    let inset = focus_content_inset(line);
     let image = crate::sprites::pet_face(
         view.skin,
         PetPose::Normal,
         (48.0 * canvas.scale).round() as u32,
     );
-    canvas.image(&image, Rect::new(PAD, 56.0, 48.0, 48.0));
+    canvas.image(&image, Rect::new(PAD + inset, 56.0, 48.0, 48.0));
     if view.signed_in {
         let strong = TextStyle::new(15.0, theme.heading).weight(600);
-        canvas.text(fonts, "Signed in to HelloOrbit", 86.0, 60.0, strong);
-        let host = canvas.fit_text(fonts, &view.server_host, muted_style(theme), 240.0);
-        canvas.text(fonts, &host, 86.0, 82.0, muted_style(theme));
+        canvas.text(fonts, "Signed in to HelloOrbit", 86.0 + inset, 60.0, strong);
+        let host = canvas.fit_text(fonts, &view.server_host, muted_style(theme), 240.0 - inset);
+        canvas.text(fonts, &host, 86.0 + inset, 82.0, muted_style(theme));
         let sign_out = TextStyle::new(13.0, theme.heading);
         let label = "Sign out";
         let width = canvas.text_width(fonts, label, sign_out);
-        let x = rect.right() - width;
+        let x = rect.right() - width - inset;
         canvas.text(fonts, label, x, 70.0, sign_out);
         let underline = 70.0 + canvas.line_height(fonts, sign_out) + 2.0;
         canvas.stroke_segment((x, underline), (x + width, underline), 1.0, theme.heading);
     } else {
         let strong = TextStyle::new(15.0, theme.heading).weight(600);
-        canvas.text(fonts, "Sign in to get your alerts", 86.0, 60.0, strong);
+        canvas.text(
+            fonts,
+            "Sign in to get your alerts",
+            86.0 + inset,
+            60.0,
+            strong,
+        );
         let subtitle = canvas.fit_text(
             fonts,
             "Stardust shows what HelloOrbit finds.",
             muted_style(theme),
-            279.0,
+            279.0 - inset,
         );
-        canvas.text(fonts, &subtitle, 86.0, 82.0, muted_style(theme));
+        canvas.text(fonts, &subtitle, 86.0 + inset, 82.0, muted_style(theme));
         canvas.button(
             fonts,
-            Rect::new(PAD, 120.0, CONTENT_W, 44.0),
+            Rect::new(PAD + inset, 120.0, CONTENT_W - inset * 2.0, 44.0),
             "Sign in",
             ButtonKind::Primary,
             false,
         );
     }
     if line.show_focus {
-        canvas.focus_ring(rect.inset(0.0));
+        canvas.focus_ring(rect);
     }
 }
 
@@ -685,24 +735,25 @@ fn paint_choice_value(
     row: Row,
     view: &SettingsView,
     language: Language,
+    inset: f32,
 ) {
     let value = choice_value(row, view, language);
     let style = muted_style(canvas.theme);
-    let value = canvas.fit_text(fonts, &value, style, 140.0);
+    let value = canvas.fit_text(fonts, &value, style, 140.0 - inset);
     let width = canvas.text_width(fonts, &value, style);
-    let x = rect.right() - 16.0 - width;
+    let x = rect.right() - 16.0 - inset - width;
     let y = row_text_y(canvas, fonts, rect.y);
     canvas.text(fonts, &value, x, y, style);
     if row == Row::Integrations {
         canvas.chevron(
-            rect.right() - 8.0,
+            rect.right() - 8.0 - inset,
             rect.y + rect.h / 2.0,
             1.0,
             canvas.theme.muted,
         );
     } else {
         canvas.chevron_down(
-            rect.right() - 6.0,
+            rect.right() - 6.0 - inset,
             rect.y + rect.h / 2.0,
             canvas.theme.muted,
         );
@@ -719,14 +770,15 @@ fn paint_switch_row(
     line: &Line,
 ) {
     let label = row_label(row, language);
+    let inset = focus_content_inset(line);
     let y = row_text_y(canvas, fonts, rect.y);
-    canvas.text(fonts, label, PAD, y, label_style(canvas.theme));
+    canvas.text(fonts, label, PAD + inset, y, label_style(canvas.theme));
     let on = match row {
         Row::StartAtLogin => view.start_at_login,
         Row::ShowCharacter => view.character_visible,
         _ => false,
     };
-    let track = Rect::new(351.0, rect.y + (ROW_H - 22.0) / 2.0, 38.0, 22.0);
+    let track = Rect::new(351.0 - inset, rect.y + (ROW_H - 22.0) / 2.0, 38.0, 22.0);
     canvas.switch(track, on, false);
     if line.show_focus {
         canvas.focus_ring(rect);
@@ -741,7 +793,10 @@ fn paint_main(
     language: Language,
     layout: &SettingsLayout,
     errors: &SettingsErrors,
+    hovered: Option<usize>,
 ) {
+    let popup = choice_row(lines)
+        .and_then(|row| choice_popup_rect(lines, &layout.targets, canvas.logical_size().1, row));
     for (index, line) in lines.iter().enumerate() {
         match line.kind {
             LineKind::Title | LineKind::Info | LineKind::Hint => {}
@@ -753,6 +808,12 @@ fn paint_main(
                 if row == Row::Done {
                     continue;
                 }
+                paint_hover(
+                    canvas,
+                    Rect::new(PAD, rect.y, CONTENT_W, rect.h),
+                    index,
+                    hovered,
+                );
                 if row != Row::Account {
                     canvas.fill_rect(Rect::new(PAD, rect.y, CONTENT_W, 1.0), canvas.theme.border);
                 }
@@ -762,15 +823,18 @@ fn paint_main(
                         paint_switch_row(canvas, fonts, rect, row, view, language, line)
                     }
                     Row::CheckEvery | Row::PetSkin | Row::PetSize | Row::Integrations => {
+                        let inset = focus_content_inset(line);
                         let y = row_text_y(canvas, fonts, rect.y);
                         canvas.text(
                             fonts,
                             row_label(row, language),
-                            PAD,
+                            PAD + inset,
                             y,
                             label_style(canvas.theme),
                         );
-                        paint_choice_value(canvas, fonts, rect, row, view, language);
+                        if choice_value_visible(popup, rect) {
+                            paint_choice_value(canvas, fonts, rect, row, view, language, inset);
+                        }
                         if line.show_focus {
                             canvas.focus_ring(rect);
                         }
@@ -796,38 +860,34 @@ fn paint_main(
     }
 
     // The popup is painted last so it sits above the rows it covers.
-    if let Some(row) = choice_row(lines) {
-        if let Some(anchor) = choice_anchor(lines, &layout.targets, row) {
-            let options: Vec<&Line> = lines
-                .iter()
-                .filter(|line| matches!(line.kind, LineKind::Choice(_)))
-                .collect();
-            let height = options.len() as f32 * 36.0 + 8.0;
-            let mut y = anchor.bottom() + 4.0;
-            let (_, logical_height) = canvas.logical_size();
-            if y + height > logical_height - 8.0 {
-                y = (anchor.y - 4.0 - height).max(TITLE_HEIGHT + 4.0);
+    if let Some(popup) = popup {
+        let options: Vec<(usize, &Line)> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| matches!(line.kind, LineKind::Choice(_)))
+            .collect();
+        canvas.rounded(popup, 8.0, canvas.theme.background);
+        canvas.stroke_round(popup, 8.0, 1.0, canvas.theme.switch_off_border);
+        for (offset, (index, line)) in options.iter().enumerate() {
+            let rect = Rect::new(
+                popup.x + 4.0,
+                popup.y + 4.0 + offset as f32 * 36.0,
+                180.0,
+                36.0,
+            );
+            if hovered == Some(*index) {
+                let color = canvas.theme.border;
+                canvas.tint_rect(rect, color, 0.55);
             }
-            let popup = Rect::new(anchor.right() - 188.0, y, 188.0, height);
-            canvas.rounded(popup, 8.0, canvas.theme.background);
-            canvas.stroke_round(popup, 8.0, 1.0, canvas.theme.switch_off_border);
-            for (offset, line) in options.iter().enumerate() {
-                let rect = Rect::new(
-                    popup.x + 4.0,
-                    popup.y + 4.0 + offset as f32 * 36.0,
-                    180.0,
-                    36.0,
-                );
-                let style = if line.focused {
-                    TextStyle::new(14.0, canvas.theme.heading).weight(600)
-                } else {
-                    TextStyle::new(14.0, canvas.theme.text)
-                };
-                let text_y = rect.y + (36.0 - canvas.line_height(fonts, style)) / 2.0;
-                canvas.text(fonts, clean(&line.text), rect.x + 10.0, text_y, style);
-                if line.show_focus {
-                    canvas.focus_ring(rect);
-                }
+            let style = if line.focused {
+                TextStyle::new(14.0, canvas.theme.heading).weight(600)
+            } else {
+                TextStyle::new(14.0, canvas.theme.text)
+            };
+            let text_y = rect.y + (36.0 - canvas.line_height(fonts, style)) / 2.0;
+            canvas.text(fonts, clean(&line.text), rect.x + 10.0, text_y, style);
+            if line.show_focus {
+                canvas.focus_ring(rect);
             }
         }
     }
@@ -841,6 +901,7 @@ fn paint_panel(
     language: Language,
     layout: &SettingsLayout,
     errors: &SettingsErrors,
+    hovered: Option<usize>,
 ) {
     let theme = canvas.theme;
     let panel = view.panel.as_ref();
@@ -879,32 +940,43 @@ fn paint_panel(
                 let Some(entry) = panel.and_then(|panel| panel.entries.get(entry_index)) else {
                     continue;
                 };
+                paint_hover(
+                    canvas,
+                    Rect::new(PAD, y, CONTENT_W, PANEL_ROW_H),
+                    index,
+                    hovered,
+                );
+                let inset = focus_content_inset(line);
                 let label = format!("{}, #{}", entry.kind.label(), entry.id);
-                let label = canvas.fit_text(fonts, &label, label_style(theme), 220.0);
-                canvas.text(fonts, &label, PAD, y + 10.0, label_style(theme));
+                let label = canvas.fit_text(fonts, &label, label_style(theme), 220.0 - inset);
+                canvas.text(fonts, &label, PAD + inset, y + 10.0, label_style(theme));
                 let status_error = errors.integration_error(&entry.id);
                 if status_error.is_none() && entry.status == tr(language, Msg::TestFailed) {
                     let heading_style = TextStyle::new(12.0, theme.heading).weight(600);
-                    let heading =
-                        canvas.fit_text(fonts, tr(language, Msg::TestFailed), heading_style, 220.0);
-                    canvas.text(fonts, &heading, PAD, y + 30.0, heading_style);
+                    let heading = canvas.fit_text(
+                        fonts,
+                        tr(language, Msg::TestFailed),
+                        heading_style,
+                        220.0 - inset,
+                    );
+                    canvas.text(fonts, &heading, PAD + inset, y + 30.0, heading_style);
                     let detail_style = TextStyle::new(11.0, theme.text);
                     let detail = canvas.fit_text(
                         fonts,
                         tr(language, Msg::TestFailedDetail),
                         detail_style,
-                        220.0,
+                        220.0 - inset,
                     );
-                    canvas.text(fonts, &detail, PAD, y + 45.0, detail_style);
+                    canvas.text(fonts, &detail, PAD + inset, y + 45.0, detail_style);
                 } else {
                     let status = status_error.map_or_else(
                         || entry.status.clone(),
                         |error| error.text(language).to_string(),
                     );
-                    let status = canvas.fit_text(fonts, &status, muted_style(theme), 220.0);
-                    canvas.text(fonts, &status, PAD, y + 32.0, muted_style(theme));
+                    let status = canvas.fit_text(fonts, &status, muted_style(theme), 220.0 - inset);
+                    canvas.text(fonts, &status, PAD + inset, y + 32.0, muted_style(theme));
                 }
-                let track = Rect::new(351.0, y + 19.0, 38.0, 22.0);
+                let track = Rect::new(351.0 - inset, y + 19.0, 38.0, 22.0);
                 canvas.switch(track, entry.on, false);
                 if line.show_focus {
                     canvas.focus_ring(Rect::new(PAD, y, CONTENT_W, PANEL_ROW_H));
@@ -925,15 +997,17 @@ fn paint_panel(
             }
             LineKind::Panel(PanelRow::NextPage) => {
                 if let Some(target) = layout.target_for_line(index) {
+                    paint_hover(canvas, target.rect, index, hovered);
+                    let inset = focus_content_inset(line);
                     canvas.text(
                         fonts,
                         clean(&line.text),
-                        PAD,
+                        PAD + inset,
                         target.rect.y + 10.0,
                         label_style(theme),
                     );
                     canvas.chevron(
-                        target.rect.right() - 10.0,
+                        target.rect.right() - 10.0 - inset,
                         target.rect.y + target.rect.h / 2.0,
                         1.0,
                         theme.muted,
@@ -1040,6 +1114,27 @@ pub fn paint_settings(
     language: Language,
     errors: &SettingsErrors,
 ) -> SettingsLayout {
+    paint_settings_with_hover(
+        pixels, width, height, scale, theme, fonts, lines, view, language, errors, None,
+    )
+}
+
+/// The pointer's current line, when there is one. The drawing uses it only for
+/// hover feedback; the hit layout is still the single source for actions.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_settings_with_hover(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    scale: f32,
+    theme: Theme,
+    fonts: &Fonts,
+    lines: &[Line],
+    view: &SettingsView,
+    language: Language,
+    errors: &SettingsErrors,
+    hovered: Option<usize>,
+) -> SettingsLayout {
     let (logical_width, logical_height) = (
         width as f32 / scale.max(0.1),
         height as f32 / scale.max(0.1),
@@ -1054,8 +1149,26 @@ pub fn paint_settings(
     };
     let _ = paint_title_bar(&mut canvas, fonts, title, screen == Screen::Panel);
     match screen {
-        Screen::Main => paint_main(&mut canvas, fonts, lines, view, language, &layout, errors),
-        Screen::Panel => paint_panel(&mut canvas, fonts, lines, view, language, &layout, errors),
+        Screen::Main => paint_main(
+            &mut canvas,
+            fonts,
+            lines,
+            view,
+            language,
+            &layout,
+            errors,
+            hovered,
+        ),
+        Screen::Panel => paint_panel(
+            &mut canvas,
+            fonts,
+            lines,
+            view,
+            language,
+            &layout,
+            errors,
+            hovered,
+        ),
         Screen::Consent => paint_consent(&mut canvas, fonts, lines, language, &layout),
     }
     layout
@@ -1063,8 +1176,10 @@ pub fn paint_settings(
 #[cfg(test)]
 mod tests {
     use super::{
-        layout_settings, layout_settings_with_fonts, logical_height_with_fonts, paint_settings,
-        SettingsErrors, TargetKind, LOGICAL_HEIGHT, LOGICAL_WIDTH,
+        choice_popup_rect, choice_value_visible, focus_content_inset, layout_settings,
+        layout_settings_with_fonts, logical_height_with_fonts, paint_settings,
+        paint_settings_with_hover, rects_overlap, SettingsErrors, TargetKind, LOGICAL_HEIGHT,
+        LOGICAL_WIDTH,
     };
     use crate::ui::{contrast_ratio, Fonts, TextStyle, DARK, LIGHT};
     use stardust_core::i18n::{tr, Language, Msg};
@@ -1207,6 +1322,23 @@ mod tests {
             "anchor={anchor:?} first={first:?}"
         );
         assert!(!model.lines(&view, Language::English).is_empty());
+    }
+
+    #[test]
+    fn an_open_menu_hides_values_under_it_instead_of_cutting_them() {
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        model.handle_key(Key::Down, &view);
+        model.handle_key(Key::Activate, &view);
+        let lines = model.lines(&view, Language::English);
+        let layout = layout_settings(&lines, LOGICAL_WIDTH, 436.0, Language::English);
+        let popup = choice_popup_rect(&lines, &layout.targets, 436.0, Row::CheckEvery).unwrap();
+        let skin = target(&layout, &lines, Row::PetSkin).rect;
+        let current = target(&layout, &lines, Row::CheckEvery).rect;
+        assert!(rects_overlap(popup, skin), "popup={popup:?} skin={skin:?}");
+        assert!(!choice_value_visible(Some(popup), skin));
+        assert!(!rects_overlap(popup, current));
+        assert!(choice_value_visible(Some(popup), current));
     }
 
     #[test]
@@ -1441,6 +1573,62 @@ mod tests {
             .lines(&view, Language::English)
             .iter()
             .all(|line| !line.show_focus));
+    }
+
+    #[test]
+    fn hovering_a_row_tints_it_and_focus_keeps_an_eight_pixel_inset() {
+        let fonts = Fonts::new();
+        let view = view();
+        let model = SettingsModel::new(false);
+        let lines = model.lines(&view, Language::English);
+        let height = 436;
+        let mut plain_pixels = vec![0; 413 * height as usize];
+        let plain = paint_settings(
+            &mut plain_pixels,
+            413,
+            height,
+            1.0,
+            LIGHT,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+        );
+        let index = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Row(Row::CheckEvery))
+            .unwrap();
+        let mut hover_pixels = vec![0; 413 * height as usize];
+        let hover = paint_settings_with_hover(
+            &mut hover_pixels,
+            413,
+            height,
+            1.0,
+            LIGHT,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+            Some(index),
+        );
+        assert_eq!(hover.targets, plain.targets);
+        let target = plain.target_for_line(index).unwrap().rect;
+        let pixel = (target.y as usize + 10) * 413 + target.x as usize + 5;
+        assert_eq!(plain_pixels[pixel], LIGHT.background);
+        assert_ne!(hover_pixels[pixel], plain_pixels[pixel]);
+        assert_ne!(hover_pixels[pixel], 0);
+
+        let mut keyboard = SettingsModel::new(false);
+        keyboard.handle_key(Key::Tab, &view);
+        let lines = keyboard.lines(&view, Language::English);
+        let focused = lines.iter().find(|line| line.show_focus).unwrap();
+        assert_eq!(focus_content_inset(focused), 8.0);
+        assert!(lines
+            .iter()
+            .filter(|line| !line.show_focus)
+            .all(|line| focus_content_inset(line) == 0.0));
     }
 
     #[test]
