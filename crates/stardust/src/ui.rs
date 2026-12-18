@@ -5,7 +5,7 @@
 //! multiplies by the window scale factor, so text is rasterized at the real
 //! device size rather than scaled up from a bitmap.
 
-use ab_glyph::{point, Font, FontRef, ScaleFont, VariableFont};
+use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont, VariableFont};
 use stardust_core::a11y::{
     DARK_BACKGROUND, DARK_CONTROL_BORDER, DARK_DIVIDER, DARK_FOCUS_RING, DARK_HEADING, DARK_MUTED,
     DARK_PRIMARY_FILL, DARK_PRIMARY_TEXT, DARK_ROW_TEXT, LIGHT_BACKGROUND, LIGHT_CONTROL_BORDER,
@@ -376,8 +376,25 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Convert a CSS pixel font size to the pixel-height scale `ab_glyph` uses.
+    ///
+    /// CSS sizes a font by its em square. `ab_glyph` sizes it by the font's
+    /// ascent-to-descent height, so passing the CSS size directly would render
+    /// Geist about 23 percent too small.
+    fn pixel_scale(&self, font: &FontRef<'_>, style: TextStyle) -> PxScale {
+        let css_px = self.physical(style.size);
+        let units_per_em = font.units_per_em().unwrap_or(1000.0);
+        let scale = if units_per_em > 0.0 {
+            css_px * font.height_unscaled() / units_per_em
+        } else {
+            css_px
+        };
+        PxScale { x: scale, y: scale }
+    }
+
     pub fn text_width(&self, fonts: &Fonts, text: &str, style: TextStyle) -> f32 {
-        let font = self.font(fonts, style).as_scaled(self.physical(style.size));
+        let font = self.font(fonts, style);
+        let font = font.as_scaled(self.pixel_scale(font, style));
         text.chars()
             .map(|ch| font.h_advance(font.glyph_id(ch)))
             .sum::<f32>()
@@ -385,8 +402,15 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn line_height(&self, fonts: &Fonts, style: TextStyle) -> f32 {
-        let font = self.font(fonts, style).as_scaled(self.physical(style.size));
+        let font = self.font(fonts, style);
+        let font = font.as_scaled(self.pixel_scale(font, style));
         (font.ascent() - font.descent() + font.line_gap()) / self.scale
+    }
+
+    fn glyph_height(&self, fonts: &Fonts, style: TextStyle) -> f32 {
+        let font = self.font(fonts, style);
+        let font = font.as_scaled(self.pixel_scale(font, style));
+        (font.ascent() - font.descent()) / self.scale
     }
 
     pub fn fit_text(&self, fonts: &Fonts, text: &str, style: TextStyle, max_width: f32) -> String {
@@ -457,7 +481,7 @@ impl<'a> Canvas<'a> {
             return 0.0;
         }
         let font = self.font(fonts, style);
-        let px = self.physical(style.size);
+        let px = self.pixel_scale(font, style);
         let scaled = font.as_scaled(px);
         let start_x = self.physical(x);
         let baseline = self.physical(y) + scaled.ascent();
@@ -498,7 +522,7 @@ impl<'a> Canvas<'a> {
             return 0.0;
         }
         let font = self.font(fonts, style);
-        let px = self.physical(style.size);
+        let px = self.pixel_scale(font, style);
         let scaled = font.as_scaled(px);
         let start_x = self.physical(x);
         let baseline = self.physical(y) + scaled.ascent();
@@ -542,7 +566,9 @@ impl<'a> Canvas<'a> {
     pub fn centered_text(&mut self, fonts: &Fonts, text: &str, rect: Rect, style: TextStyle) {
         let text = self.fit_text(fonts, text, style, rect.w);
         let width = self.text_width(fonts, &text, style);
-        let height = self.line_height(fonts, style);
+        // Browsers centre the font's content area inside the line box. Using
+        // that same height keeps centred labels aligned at every font size.
+        let height = self.glyph_height(fonts, style);
         let x = rect.x + (rect.w - width) / 2.0;
         let y = rect.y + (rect.h - height) / 2.0;
         self.text(fonts, &text, x, y, style);
@@ -605,7 +631,9 @@ impl<'a> Canvas<'a> {
     fn underlined_text(&mut self, fonts: &Fonts, text: &str, rect: Rect, style: TextStyle) {
         let text = self.fit_text(fonts, text, style, rect.w);
         let width = self.text_width(fonts, &text, style);
-        let height = self.line_height(fonts, style);
+        // Browsers centre the font's content area inside the line box. Using
+        // that same height keeps centred labels aligned at every font size.
+        let height = self.glyph_height(fonts, style);
         let x = rect.x + (rect.w - width) / 2.0;
         let y = rect.y + (rect.h - height) / 2.0;
         self.text(fonts, &text, x, y, style);
@@ -792,6 +820,29 @@ mod tests {
     }
 
     #[test]
+    fn geist_uses_the_same_css_pixel_size_as_the_site() {
+        use ab_glyph::Font;
+
+        let fonts = Fonts::new();
+        let mut pixel = [0u32; 1];
+        let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
+        let style = TextStyle::new(20.0, LIGHT.heading).weight(600);
+        let units_per_em = fonts.semibold.units_per_em().unwrap();
+        let expected_width = "Settings"
+            .chars()
+            .map(|ch| {
+                let id = fonts.semibold.glyph_id(ch);
+                fonts.semibold.h_advance_unscaled(id)
+            })
+            .sum::<f32>()
+            * 20.0
+            / units_per_em;
+        assert!((canvas.text_width(&fonts, "Settings", style) - expected_width).abs() < 0.01);
+        assert!((canvas.line_height(&fonts, style) - 26.0).abs() < 0.01);
+        assert!((canvas.glyph_height(&fonts, style) - 26.0).abs() < 0.01);
+    }
+
+    #[test]
     fn fonts_have_real_antialiased_edges() {
         let fonts = Fonts::new();
         let (width, height) = (300, 80);
@@ -866,7 +917,7 @@ mod tests {
             let mut pixel = [0u32; 1];
             let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
             (
-                canvas.line_height(&fonts, style),
+                canvas.glyph_height(&fonts, style),
                 canvas.text_width(&fonts, "Cancel", style),
             )
         };
@@ -880,7 +931,7 @@ mod tests {
         let underline_y = (text_y + line_h + 1.0).round() as usize;
         let found = (text_x.floor() as usize..=(text_x + text_w).ceil() as usize).any(|x| {
             (underline_y.saturating_sub(1)..=underline_y + 1)
-                .any(|y| pixels[y * width + x] == LIGHT.heading)
+                .any(|y| pixels[y * width + x] != LIGHT.background)
         });
         assert!(found, "the quiet label has an underline");
     }

@@ -532,12 +532,15 @@ impl SignInModel {
                 let check = tr(language, Msg::SignInCheckYouStarted);
                 let detail = if let Some(note) = note {
                     note_text(*note, drawn_address(code).is_some(), language).to_string()
-                } else if *reconnecting {
-                    format!("{} {}", tr(language, Msg::SignInReconnectingShort), check)
                 } else {
                     check.to_string()
                 };
-                (tr(language, Msg::SignInCodesHeading).to_string(), detail)
+                let heading = if *reconnecting {
+                    tr(language, Msg::SignInReconnectingShort)
+                } else {
+                    tr(language, Msg::SignInCodesHeading)
+                };
+                (heading.to_string(), detail)
             }
             Stage::SignedIn { .. } => (
                 tr(language, Msg::SignInSignedInHeading).to_string(),
