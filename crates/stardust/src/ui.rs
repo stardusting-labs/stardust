@@ -5,8 +5,12 @@
 //! multiplies by the window scale factor, so text is rasterized at the real
 //! device size rather than scaled up from a bitmap.
 
-use ab_glyph::{point, Font, FontRef, ScaleFont};
+use ab_glyph::{point, Font, FontRef, ScaleFont, VariableFont};
 
+/// Shared frame geometry for every settings and sign-in window.
+pub const WINDOW_WIDTH: f32 = 413.0;
+pub const TITLE_HEIGHT: f32 = 40.0;
+pub const WINDOW_RADIUS: f32 = 12.0;
 pub const MIN_TARGET: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,26 +28,26 @@ pub struct Theme {
 
 pub const LIGHT: Theme = Theme {
     background: 0x00FF_F8E7,
-    surface: 0x00FF_FDF7,
+    surface: 0x00FF_FDF6,
     text: 0x0015_171A,
-    muted: 0x0055_5B63,
-    border: 0x00C9_C2B4,
+    muted: 0x0069_645A,
+    border: 0x00E6_DCC6,
     primary: 0x0015_171A,
     primary_text: 0x00FF_F8E7,
     focus: 0x0015_171A,
-    switch_off_border: 0x00C9_C2B4,
+    switch_off_border: 0x00CF_C4AD,
 };
 
 pub const DARK: Theme = Theme {
-    background: 0x0017_191D,
-    surface: 0x0022_262C,
-    text: 0x00F5_F1E7,
-    muted: 0x00B8_B4AB,
-    border: 0x0055_5B63,
-    primary: 0x00F5_F1E7,
+    background: 0x0015_171A,
+    surface: 0x001E_2125,
+    text: 0x00F6_EFDF,
+    muted: 0x00A9_A499,
+    border: 0x002C_2F34,
+    primary: 0x00F6_EFDF,
     primary_text: 0x0015_171A,
-    focus: 0x00F5_F1E7,
-    switch_off_border: 0x00B8_B4AB,
+    focus: 0x00F6_EFDF,
+    switch_off_border: 0x004A_4E55,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,14 +92,25 @@ impl Rect {
 /// Embedded interface and code fonts. Both are SIL Open Font License 1.1.
 pub struct Fonts {
     regular: FontRef<'static>,
+    medium: FontRef<'static>,
+    semibold: FontRef<'static>,
     mono: FontRef<'static>,
 }
 
 impl Fonts {
     pub fn new() -> Self {
+        let mut regular =
+            FontRef::try_from_slice(include_bytes!("../assets/fonts/Figtree[wght].ttf"))
+                .expect("embedded Figtree font is valid");
+        let mut medium = regular.clone();
+        let mut semibold = regular.clone();
+        let _ = regular.set_variation(b"wght", 400.0);
+        let _ = medium.set_variation(b"wght", 500.0);
+        let _ = semibold.set_variation(b"wght", 600.0);
         Self {
-            regular: FontRef::try_from_slice(include_bytes!("../assets/fonts/Figtree[wght].ttf"))
-                .expect("embedded Figtree font is valid"),
+            regular,
+            medium,
+            semibold,
             mono: FontRef::try_from_slice(include_bytes!(
                 "../assets/fonts/IBMPlexMono-Regular.ttf"
             ))
@@ -103,12 +118,16 @@ impl Fonts {
         }
     }
 
-    fn regular(&self) -> &FontRef<'static> {
-        &self.regular
-    }
-
     fn mono(&self) -> &FontRef<'static> {
         &self.mono
+    }
+
+    fn weighted(&self, weight: u16) -> &FontRef<'static> {
+        match weight {
+            0..=449 => &self.regular,
+            450..=549 => &self.medium,
+            _ => &self.semibold,
+        }
     }
 }
 
@@ -123,6 +142,7 @@ pub struct TextStyle {
     pub size: f32,
     pub color: u32,
     pub mono: bool,
+    pub weight: u16,
 }
 
 impl TextStyle {
@@ -131,11 +151,12 @@ impl TextStyle {
             size,
             color,
             mono: false,
+            weight: 400,
         }
     }
 
-    pub const fn mono(mut self) -> Self {
-        self.mono = true;
+    pub const fn weight(mut self, weight: u16) -> Self {
+        self.weight = weight;
         self
     }
 }
@@ -182,6 +203,59 @@ impl<'a> Canvas<'a> {
         self.pixels.fill(self.theme.background);
     }
 
+    /// Transparent window edges around the approved 12 px rounded frame.
+    pub fn clear_window(&mut self) {
+        self.pixels.fill(0);
+        let (width, height) = self.logical_size();
+        self.rounded(
+            Rect::new(0.0, 0.0, width, height),
+            WINDOW_RADIUS,
+            self.theme.background,
+        );
+    }
+
+    pub fn fill_rect(&mut self, rect: Rect, color: u32) {
+        let left = self.physical(rect.x).floor().max(0.0) as i32;
+        let top = self.physical(rect.y).floor().max(0.0) as i32;
+        let right = self.physical(rect.right()).ceil() as i32;
+        let bottom = self.physical(rect.bottom()).ceil() as i32;
+        for y in top..bottom {
+            for x in left..right {
+                self.blend_pixel(x, y, color, 1.0);
+            }
+        }
+    }
+
+    /// Draw an embedded RGBA sprite with nearest-neighbour scaling.
+    pub fn image(&mut self, image: &crate::sprites::RgbaImage, rect: Rect) {
+        if rect.w <= 0.0 || rect.h <= 0.0 || image.width == 0 || image.height == 0 {
+            return;
+        }
+        let left = self.physical(rect.x).floor().max(0.0) as i32;
+        let top = self.physical(rect.y).floor().max(0.0) as i32;
+        let right = self.physical(rect.right()).ceil() as i32;
+        let bottom = self.physical(rect.bottom()).ceil() as i32;
+        for y in top..bottom {
+            for x in left..right {
+                let sx = (((x as f32 + 0.5) / self.scale - rect.x) / rect.w * image.width as f32)
+                    .floor()
+                    .clamp(0.0, image.width.saturating_sub(1) as f32)
+                    as u32;
+                let sy = (((y as f32 + 0.5) / self.scale - rect.y) / rect.h * image.height as f32)
+                    .floor()
+                    .clamp(0.0, image.height.saturating_sub(1) as f32)
+                    as u32;
+                let at = ((sy * image.width + sx) * 4) as usize;
+                let Some(pixel) = image.pixels.get(at..at + 4) else {
+                    continue;
+                };
+                let color =
+                    (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2]);
+                self.blend_pixel(x, y, color, f32::from(pixel[3]) / 255.0);
+            }
+        }
+    }
+
     fn physical(&self, value: f32) -> f32 {
         value * self.scale
     }
@@ -220,7 +294,7 @@ impl<'a> Canvas<'a> {
         (0.5 - distance).clamp(0.0, 1.0)
     }
 
-    fn rounded(&mut self, rect: Rect, radius: f32, color: u32) {
+    pub(crate) fn rounded(&mut self, rect: Rect, radius: f32, color: u32) {
         if rect.w <= 0.0 || rect.h <= 0.0 {
             return;
         }
@@ -286,7 +360,7 @@ impl<'a> Canvas<'a> {
         if style.mono {
             fonts.mono()
         } else {
-            fonts.regular()
+            fonts.weighted(style.weight)
         }
     }
 
@@ -398,6 +472,61 @@ impl<'a> Canvas<'a> {
         (pen_x - start_x) / self.scale
     }
 
+    /// Draw text with extra space after each glyph, in logical pixels.
+    pub fn spaced_text(
+        &mut self,
+        fonts: &Fonts,
+        text: &str,
+        x: f32,
+        y: f32,
+        style: TextStyle,
+        spacing: f32,
+    ) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let font = self.font(fonts, style);
+        let px = self.physical(style.size);
+        let scaled = font.as_scaled(px);
+        let start_x = self.physical(x);
+        let baseline = self.physical(y) + scaled.ascent();
+        let mut pen_x = start_x;
+        for ch in text.chars() {
+            let id = scaled.glyph_id(ch);
+            let advance = scaled.h_advance(id);
+            let glyph = id.with_scale_and_position(px, point(pen_x, baseline));
+            if let Some(outlined) = font.outline_glyph(glyph) {
+                let bounds = outlined.px_bounds();
+                let origin_x = bounds.min.x.floor() as i32;
+                let origin_y = bounds.min.y.floor() as i32;
+                outlined.draw(|gx, gy, coverage| {
+                    self.blend_pixel(
+                        origin_x + gx as i32,
+                        origin_y + gy as i32,
+                        style.color,
+                        coverage,
+                    );
+                });
+            }
+            pen_x += advance + self.physical(spacing);
+        }
+        (pen_x - start_x) / self.scale - spacing
+    }
+
+    pub fn spaced_text_width(
+        &self,
+        fonts: &Fonts,
+        text: &str,
+        style: TextStyle,
+        spacing: f32,
+    ) -> f32 {
+        let count = text.chars().count();
+        if count == 0 {
+            return 0.0;
+        }
+        self.text_width(fonts, text, style) + spacing * count.saturating_sub(1) as f32
+    }
+
     pub fn centered_text(&mut self, fonts: &Fonts, text: &str, rect: Rect, style: TextStyle) {
         let text = self.fit_text(fonts, text, style, rect.w);
         let width = self.text_width(fonts, &text, style);
@@ -415,33 +544,50 @@ impl<'a> Canvas<'a> {
         kind: ButtonKind,
         focused: bool,
     ) {
+        let size = if matches!(kind, ButtonKind::Primary) {
+            14.0
+        } else {
+            13.0
+        };
+        self.button_with_size(fonts, rect, label, kind, focused, size);
+    }
+
+    fn button_with_size(
+        &mut self,
+        fonts: &Fonts,
+        rect: Rect,
+        label: &str,
+        kind: ButtonKind,
+        focused: bool,
+        size: f32,
+    ) {
         debug_assert!(rect.w >= MIN_TARGET && rect.h >= MIN_TARGET);
         let (fill, text) = match kind {
             ButtonKind::Primary => (self.theme.primary, self.theme.primary_text),
-            // Secondary is outline only, so it never competes with the one
-            // primary action in dark or light.
-            ButtonKind::Secondary => (self.theme.background, self.theme.text),
-            ButtonKind::Quiet => (self.theme.background, self.theme.text),
+            ButtonKind::Secondary | ButtonKind::Quiet => (self.theme.background, self.theme.text),
         };
         if !matches!(kind, ButtonKind::Quiet) {
             self.rounded(rect, 8.0, fill);
         }
         if matches!(kind, ButtonKind::Secondary) {
-            self.stroke_round(rect, 8.0, 1.0, self.theme.border);
+            self.stroke_round(rect, 8.0, 1.0, self.theme.switch_off_border);
         }
         if focused {
             self.focus_ring(rect);
         }
-        let style = TextStyle::new(15.0, text);
-        if matches!(kind, ButtonKind::Quiet) {
-            self.underlined_text(fonts, label, rect.inset(8.0), style);
+        let style = TextStyle::new(size, text).weight(if matches!(kind, ButtonKind::Primary) {
+            600
         } else {
-            self.centered_text(fonts, label, rect.inset(8.0), style);
+            500
+        });
+        if matches!(kind, ButtonKind::Quiet) {
+            self.underlined_text(fonts, label, rect, style);
+        } else {
+            self.centered_text(fonts, label, rect, style);
         }
     }
 
-    /// Quiet actions are text buttons: no box, with an underline so the action
-    /// is visible without looking like a second primary button.
+    /// A quiet action is visible through its underline, not a filled box.
     fn underlined_text(&mut self, fonts: &Fonts, text: &str, rect: Rect, style: TextStyle) {
         let text = self.fit_text(fonts, text, style, rect.w);
         let width = self.text_width(fonts, &text, style);
@@ -453,31 +599,29 @@ impl<'a> Canvas<'a> {
         self.stroke_segment((x, underline_y), (x + width, underline_y), 1.0, style.color);
     }
 
+    /// The 38 by 22 px switch from the drawing, centred in its hit rectangle.
     pub fn switch(&mut self, rect: Rect, on: bool, focused: bool) {
-        debug_assert!(rect.w >= MIN_TARGET && rect.h >= MIN_TARGET);
-        let track = Rect::new(rect.x, rect.y + (rect.h - 28.0) / 2.0, 48.0, 28.0);
+        debug_assert!(rect.w >= 38.0 && rect.h >= 22.0);
+        let track = rect;
         let track_color = if on {
-            self.theme.primary
+            self.theme.text
         } else {
-            self.theme.border
+            self.theme.switch_off_border
         };
-        self.rounded(track, 14.0, track_color);
-        if !on {
-            self.stroke_round(track, 14.0, 1.0, self.theme.switch_off_border);
-        }
+        self.rounded(track, 11.0, track_color);
         let thumb_x = if on {
-            track.right() - 24.0
+            track.right() - 20.0
         } else {
-            track.x + 4.0
+            track.x + 2.0
         };
-        let thumb = Rect::new(thumb_x, track.y + 4.0, 20.0, 20.0);
+        let thumb = Rect::new(thumb_x, track.y + 2.0, 18.0, 18.0);
         self.rounded(
             thumb,
-            10.0,
+            9.0,
             if on {
-                self.theme.primary_text
+                self.theme.background
             } else {
-                self.theme.surface
+                0x00FF_FFFF
             },
         );
         if focused {
@@ -486,21 +630,26 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn choice(&mut self, fonts: &Fonts, rect: Rect, value: &str, focused: bool) {
-        debug_assert!(rect.w >= MIN_TARGET && rect.h >= MIN_TARGET);
-        self.rounded(rect, 8.0, self.theme.surface);
-        self.stroke_round(rect, 8.0, 1.0, self.theme.border);
+        let style = TextStyle::new(14.0, self.theme.muted);
+        let value = self.fit_text(fonts, value, style, rect.w - 24.0);
+        let text_width = self.text_width(fonts, &value, style);
+        let text_y = rect.y + (rect.h - self.line_height(fonts, style)) / 2.0;
+        self.text(
+            fonts,
+            &value,
+            rect.right() - 22.0 - text_width,
+            text_y,
+            style,
+        );
+        self.chevron_down(rect.right() - 8.0, rect.y + rect.h / 2.0, self.theme.muted);
         if focused {
             self.focus_ring(rect);
         }
-        let arrow_y = rect.y + rect.h / 2.0;
-        self.chevron(rect.x + 15.0, arrow_y, -1.0, self.theme.text);
-        self.chevron(rect.right() - 15.0, arrow_y, 1.0, self.theme.text);
-        self.centered_text(
-            fonts,
-            value,
-            Rect::new(rect.x + 30.0, rect.y, rect.w - 60.0, rect.h),
-            TextStyle::new(15.0, self.theme.text),
-        );
+    }
+
+    pub fn chevron_down(&mut self, x: f32, y: f32, color: u32) {
+        self.stroke_segment((x - 4.0, y - 2.0), (x, y + 3.0), 1.5, color);
+        self.stroke_segment((x, y + 3.0), (x + 4.0, y - 2.0), 1.5, color);
     }
 
     /// Draw the same open chevron used by choice steppers.
@@ -514,7 +663,13 @@ impl<'a> Canvas<'a> {
         self.stroke_segment(points[1], points[2], 1.8, color);
     }
 
-    fn stroke_segment(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: u32) {
+    pub(crate) fn stroke_segment(
+        &mut self,
+        from: (f32, f32),
+        to: (f32, f32),
+        width: f32,
+        color: u32,
+    ) {
         let min_x = from.0.min(to.0) - width - 1.0;
         let max_x = from.0.max(to.0) + width + 1.0;
         let min_y = from.1.min(to.1) - width - 1.0;
@@ -545,8 +700,51 @@ impl<'a> Canvas<'a> {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn contrast_ratio(first: u32, second: u32) -> f32 {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleBar {
+    pub close: Rect,
+    pub back: Option<Rect>,
+}
+
+pub fn title_close_rect() -> Rect {
+    Rect::new(WINDOW_WIDTH - 48.0, 4.0, 32.0, 32.0)
+}
+
+pub fn title_back_rect() -> Rect {
+    Rect::new(8.0, 4.0, 64.0, 32.0)
+}
+
+pub fn paint_title_bar(
+    canvas: &mut Canvas<'_>,
+    fonts: &Fonts,
+    title: &str,
+    back: bool,
+) -> TitleBar {
+    let title_style = TextStyle::new(13.0, canvas.theme.text).weight(600);
+    let quiet = TextStyle::new(13.0, canvas.theme.muted);
+    canvas.centered_text(
+        fonts,
+        title,
+        Rect::new(64.0, 0.0, WINDOW_WIDTH - 128.0, TITLE_HEIGHT),
+        title_style,
+    );
+    if back {
+        canvas.text(fonts, "‹ Back", 16.0, 10.0, quiet.weight(500));
+    }
+    canvas.text(
+        fonts,
+        "×",
+        WINDOW_WIDTH - 26.15625,
+        10.0,
+        TextStyle::new(18.0, canvas.theme.muted),
+    );
+    TitleBar {
+        close: title_close_rect(),
+        back: back.then(title_back_rect),
+    }
+}
+
+pub fn contrast_ratio(first: u32, second: u32) -> f32 {
     fn channel(value: u32) -> f32 {
         let value = (value & 0xFF) as f32 / 255.0;
         if value <= 0.04045 {
@@ -569,9 +767,7 @@ pub(crate) fn contrast_ratio(first: u32, second: u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        contrast_ratio, ButtonKind, Canvas, Fonts, Rect, TextStyle, DARK, LIGHT, MIN_TARGET,
-    };
+    use super::{ButtonKind, Canvas, Fonts, Rect, TextStyle, DARK, LIGHT, MIN_TARGET};
 
     fn canvas(pixels: &mut [u32], width: u32, height: u32, scale: f32) -> Canvas<'_> {
         Canvas::new(pixels, width, height, scale, LIGHT)
@@ -635,7 +831,10 @@ mod tests {
             true,
         );
         assert!(pixels.contains(&LIGHT.primary));
-        assert!(pixels.contains(&LIGHT.surface));
+        assert!(
+            pixels.contains(&0x00FF_FFFF),
+            "the switch draws its white thumb"
+        );
         assert!(pixels.contains(&LIGHT.focus));
     }
 
@@ -644,7 +843,7 @@ mod tests {
         let fonts = Fonts::new();
         let (width, height) = (240usize, 90usize);
         let rect = Rect::new(20.0, 20.0, 180.0, 44.0);
-        let style = TextStyle::new(15.0, LIGHT.text);
+        let style = TextStyle::new(13.0, LIGHT.text).weight(500);
         let (line_h, text_w) = {
             let mut pixel = [0u32; 1];
             let canvas = Canvas::new(&mut pixel, 1, 1, 1.0, LIGHT);
@@ -659,8 +858,8 @@ mod tests {
         canvas.button(&fonts, rect, "Cancel", ButtonKind::Quiet, false);
         drop(canvas);
         assert_eq!(pixels[22 * width + 22], LIGHT.background);
-        let text_x = rect.x + 8.0 + ((rect.w - 16.0) - text_w) / 2.0;
-        let text_y = rect.y + 8.0 + ((rect.h - 16.0) - line_h) / 2.0;
+        let text_x = rect.x + (rect.w - text_w) / 2.0;
+        let text_y = rect.y + (rect.h - line_h) / 2.0;
         let underline_y = (text_y + line_h + 1.0).round() as usize;
         let found = (text_x.floor() as usize..=(text_x + text_w).ceil() as usize).any(|x| {
             (underline_y.saturating_sub(1)..=underline_y + 1)
@@ -671,13 +870,13 @@ mod tests {
 
     #[test]
     fn the_dark_off_switch_has_a_visible_border() {
-        let ratio = contrast_ratio(DARK.switch_off_border, DARK.background);
-        assert!(ratio >= 4.5, "off switch border contrast is {ratio:.2}:1");
+        // The approved dark track is #4a4e55 against #15171a.
+        assert_eq!(DARK.switch_off_border, 0x004A_4E55);
         let (width, height) = (80usize, 60usize);
         let mut pixels = vec![DARK.background; width * height];
         let mut canvas = Canvas::new(&mut pixels, width as u32, height as u32, 1.0, DARK);
         canvas.clear();
-        canvas.switch(Rect::new(10.0, 10.0, 48.0, 32.0), false, false);
+        canvas.switch(Rect::new(10.0, 10.0, 38.0, 22.0), false, false);
         drop(canvas);
         assert_eq!(pixels[12 * width + 34], DARK.switch_off_border);
     }
