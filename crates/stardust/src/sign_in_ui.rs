@@ -136,6 +136,17 @@ fn placements(lines: &[SignInLine], height: f32) -> Vec<Rect> {
         };
         rects[index] = rect;
     }
+    // Keep the window size stable, but do not leave short endings and the
+    // signed-in confirmation stranded at the top of a tall empty dialog.
+    let available = (height - 46.0 - 24.0 - FLOW_Y).max(0.0);
+    let offset = ((available - (y - FLOW_Y)) / 2.0).max(0.0);
+    if offset > 0.0 {
+        for (rect, line) in rects.iter_mut().zip(lines) {
+            if !matches!(line.kind, SignInLineKind::Title | SignInLineKind::Hint) {
+                rect.y += offset;
+            }
+        }
+    }
     rects
 }
 
@@ -397,10 +408,18 @@ mod tests {
         );
         let mut signed_in = waiting(now);
         signed_in.on_signed_in(now);
+        let mut expired = waiting(now);
+        expired.on_end(SignInEnd::Expired, now);
         for (name, model) in [
             ("waiting", waiting(now)),
             ("three address lines", long_address),
             ("signed-in", signed_in),
+            ("requesting", SignInModel::requesting("helloorbit.app", now)),
+            ("expired", expired),
+            (
+                "keychain-unreadable",
+                SignInModel::keychain_unreadable("helloorbit.app", now),
+            ),
         ] {
             let lines = model.lines(now, Language::English);
             let layout = layout_sign_in(&lines, logical_height(model.max_lines()));
@@ -412,6 +431,10 @@ mod tests {
                 .unwrap();
             assert!(hint.y >= last_row.bottom(), "{name}: {hint:?} {last_row:?}");
             assert!(hint.bottom() <= expected, "{name}");
+            assert!(
+                hint.y - last_row.bottom() <= 190.0,
+                "{name}: lower empty space stays bounded"
+            );
         }
 
         let lines = waiting(now).lines(now, Language::English);
