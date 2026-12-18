@@ -90,6 +90,7 @@ pub enum Msg {
     SignInTitle,
     SignInRequesting,
     SignInEnterCode,
+    SignInBrowserShowsCode,
     SignInCheckYouStarted,
     SignInOpenAccountPage,
     SignInAddressTooLong,
@@ -136,7 +137,7 @@ pub enum Msg {
     SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 122] = [
+pub const ALL_MSGS: [Msg; 123] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -216,6 +217,7 @@ pub const ALL_MSGS: [Msg; 122] = [
     Msg::SignInTitle,
     Msg::SignInRequesting,
     Msg::SignInEnterCode,
+    Msg::SignInBrowserShowsCode,
     Msg::SignInCheckYouStarted,
     Msg::SignInOpenAccountPage,
     Msg::SignInAddressTooLong,
@@ -348,9 +350,8 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInTitle => "Sign in to HelloOrbit",
         Msg::SignInRequesting => "Asking HelloOrbit for a code...",
         Msg::SignInEnterCode => "Enter code",
-        Msg::SignInCheckYouStarted => {
-            "Your browser shows the same code. Approve only if you started this."
-        }
+        Msg::SignInBrowserShowsCode => "Your browser shows the same code.",
+        Msg::SignInCheckYouStarted => "Approve only if you started this.",
         Msg::SignInOpenAccountPage => "Open the HelloOrbit account page in your browser.",
         Msg::SignInAddressTooLong => "The address is too long to show. Use the Open row.",
         Msg::SignInExpiresIn => "Code expires in",

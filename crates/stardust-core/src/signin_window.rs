@@ -518,10 +518,10 @@ impl SignInModel {
             SignInLineKind::Title,
             tr(language, Msg::SignInTitle),
         )];
-        let (heading, detail) = match &self.stage {
+        let (heading, details) = match &self.stage {
             Stage::Requesting => (
                 tr(language, Msg::SignInTitle).to_string(),
-                tr(language, Msg::SignInRequesting).to_string(),
+                vec![tr(language, Msg::SignInRequesting).to_string()],
             ),
             Stage::Waiting {
                 code,
@@ -530,40 +530,45 @@ impl SignInModel {
                 ..
             } => {
                 let check = tr(language, Msg::SignInCheckYouStarted);
-                let detail = if let Some(note) = note {
-                    note_text(*note, drawn_address(code).is_some(), language).to_string()
+                let first = if let Some(note) = note {
+                    note_text(*note, drawn_address(code).is_some(), language)
                 } else {
-                    check.to_string()
+                    tr(language, Msg::SignInBrowserShowsCode)
                 };
                 let heading = if *reconnecting {
                     tr(language, Msg::SignInReconnectingShort)
                 } else {
                     tr(language, Msg::SignInCodesHeading)
                 };
-                (heading.to_string(), detail)
+                (
+                    heading.to_string(),
+                    vec![first.to_string(), check.to_string()],
+                )
             }
             Stage::SignedIn { .. } => (
                 tr(language, Msg::SignInSignedInHeading).to_string(),
-                tr(language, Msg::SignInSignedInDetail).to_string(),
+                vec![tr(language, Msg::SignInSignedInDetail).to_string()],
             ),
             Stage::Ended(SignInEnd::Expired) => {
                 let lifetime = self.code_lifetime.map_or_else(
                     || "Get a new code to continue.".to_string(),
                     |lifetime| format!("Codes last {}.", plain_duration(lifetime)),
                 );
-                (tr(language, Msg::SignInExpired).to_string(), lifetime)
+                (tr(language, Msg::SignInExpired).to_string(), vec![lifetime])
             }
             Stage::Ended(end) => (
                 end.heading(language).to_string(),
-                end.detail(language).to_string(),
+                vec![end.detail(language).to_string()],
             ),
             Stage::KeychainUnreadable => (
                 tr(language, Msg::SignInKeychainUnreadableHeading).to_string(),
-                tr(language, Msg::SignInKeychainUnreadableDetail).to_string(),
+                vec![tr(language, Msg::SignInKeychainUnreadableDetail).to_string()],
             ),
         };
         lines.push(SignInLine::new(SignInLineKind::Info, heading));
-        lines.push(SignInLine::new(SignInLineKind::Quiet, detail));
+        for detail in details {
+            lines.push(SignInLine::new(SignInLineKind::Quiet, detail));
+        }
         if let Stage::Waiting { code, .. } = &self.stage {
             lines.push(SignInLine::new(SignInLineKind::Code, &code.user_code));
             if code.open_url.is_none() {
@@ -944,13 +949,17 @@ mod tests {
                 .text,
             "Check that the codes match"
         );
-        let detail = lines
+        let detail: Vec<_> = lines
             .iter()
-            .find(|line| line.kind == SignInLineKind::Quiet)
-            .unwrap();
+            .filter(|line| line.kind == SignInLineKind::Quiet)
+            .map(|line| line.text.as_str())
+            .collect();
         assert_eq!(
-            detail.text,
-            "Your browser shows the same code. Approve only if you started this."
+            detail,
+            [
+                "Your browser shows the same code.",
+                "Approve only if you started this."
+            ]
         );
         assert!(
             !line_text(&model, t0)
@@ -1438,9 +1447,9 @@ mod tests {
         assert!(text.contains("Approve only if you started this"), "{text}");
         assert_eq!(model.rows()[0], SignInRow::Open, "the rows stay");
         assert!(model.on_connection("ABCD-EFGH", true));
-        assert!(line_text(&model, t0).contains(
-            &"Your browser shows the same code. Approve only if you started this.".to_string()
-        ));
+        let text = line_text(&model, t0);
+        assert!(text.contains(&"Your browser shows the same code.".to_string()));
+        assert!(text.contains(&"Approve only if you started this.".to_string()));
         let mut requesting = SignInModel::requesting("h", t0);
         assert!(!requesting.on_connection("ABCD-EFGH", false));
     }

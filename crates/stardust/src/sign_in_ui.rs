@@ -115,18 +115,23 @@ fn wrapped(canvas: &Canvas<'_>, fonts: &Fonts, text: &str, style: TextStyle) -> 
 }
 
 fn wrapped_detail(canvas: &Canvas<'_>, fonts: &Fonts, text: &str) -> Vec<String> {
-    // The drawing breaks the waiting detail at its sentence boundary. Keep
-    // this in one helper so measurement and painting stay identical; other
-    // languages still wrap normally at the same 349 px measure.
+    // Keep a short note on one line. A longer detail breaks at its sentence
+    // boundary first, so the waiting drawing keeps the approved two lines and
+    // other states keep the explanation together.
+    let style = detail_style(canvas.theme);
+    let whole = wrapped(canvas, fonts, text, style);
+    if whole.len() == 1 {
+        return whole;
+    }
     let mut lines = Vec::new();
     let mut rest = text;
     while let Some(at) = rest.find(". ") {
         let sentence = rest[..=at].trim();
-        lines.extend(wrapped(canvas, fonts, sentence, detail_style(canvas.theme)));
+        lines.extend(wrapped(canvas, fonts, sentence, style));
         rest = rest[at + 2..].trim_start();
     }
     if !rest.is_empty() {
-        lines.extend(wrapped(canvas, fonts, rest, detail_style(canvas.theme)));
+        lines.extend(wrapped(canvas, fonts, rest, style));
     }
     if lines.is_empty() {
         lines.push(String::new());
@@ -485,7 +490,13 @@ mod tests {
             .position(|line| line.kind == SignInLineKind::Quiet)
             .unwrap();
         assert_eq!(layout.rect_for_line(quiet).unwrap().y, 180.0);
-        assert_eq!(layout.rect_for_line(quiet).unwrap().h, 40.0);
+        assert_eq!(layout.rect_for_line(quiet).unwrap().h, 20.0);
+        let safety = lines
+            .iter()
+            .position(|line| line.text == "Approve only if you started this.")
+            .unwrap();
+        assert_eq!(layout.rect_for_line(safety).unwrap().y, 200.0);
+        assert_eq!(layout.rect_for_line(safety).unwrap().h, 20.0);
         let code = lines
             .iter()
             .position(|line| line.kind == SignInLineKind::Code)
@@ -542,6 +553,48 @@ mod tests {
             .position(|line| line.kind == SignInLineKind::Row(SignInRow::NewCode))
             .unwrap();
         assert_eq!(layout.target_for_line(new_code).unwrap().rect.y, 136.0);
+    }
+
+    #[test]
+    fn every_waiting_note_keeps_the_safety_sentence_and_the_same_height() {
+        let now = Instant::now();
+        let fonts = Fonts::new();
+        let mut copied = waiting(now);
+        copied.note_copied(true);
+        let mut copy_failed = waiting(now);
+        copy_failed.note_copied(false);
+        let mut browser_failed = waiting(now);
+        browser_failed.note_browser_failed();
+        let mut reconnecting = waiting(now);
+        reconnecting.on_connection("ABCD-EFGH", false);
+        for (name, model) in [
+            ("waiting", waiting(now)),
+            ("copied", copied),
+            ("copy-failed", copy_failed),
+            ("browser-failed", browser_failed),
+            ("reconnecting", reconnecting),
+        ] {
+            let lines = model.lines(now, Language::English);
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.text == "Approve only if you started this."),
+                "{name}"
+            );
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.kind == SignInLineKind::Quiet)
+                    .count(),
+                2,
+                "{name}"
+            );
+            assert_eq!(
+                logical_height_for_lines(&lines, &fonts),
+                LOGICAL_HEIGHT,
+                "{name}"
+            );
+        }
     }
 
     #[test]
