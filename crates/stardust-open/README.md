@@ -71,7 +71,7 @@ remote command prints the login URL and exits non-zero.
 
 ## Local stdio MCP server
 
-Build from the Stardust repository root with Rust 1.99.1 or newer:
+Build from the Stardust repository root with Rust 1.100.1 (the repository toolchain):
 
 ```sh
 cargo build --locked --release -p stardust-open --bin helloorbit-mcp

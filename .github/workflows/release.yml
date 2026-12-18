@@ -3,7 +3,7 @@ name: release
 on:
   push:
     tags:
-      - "v*"
+      - "helloorbit-v*"
 
 permissions:
   contents: read
@@ -14,9 +14,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
     strategy:
       fail-fast: false
       matrix:
@@ -34,11 +31,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
-          toolchain: 1.100.0
-
-      - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1
-        with:
-          key: ${{ matrix.name }}
+          toolchain: 1.100.1
 
       - name: Build Linux binaries
         if: matrix.name == 'linux-x86_64'
@@ -49,10 +42,11 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          VERSION="${VERSION#v}"
+          VERSION="${VERSION#helloorbit-v}"
           mkdir -p dist package
           cp target/release/helloorbit target/release/helloorbit-mcp target/release/helloorbit-action package/
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md README.md package/
+          python3 scripts/stardust-open-notices.py package/THIRD_PARTY_NOTICES.md
           tar -C package -czf "dist/helloorbit-${VERSION}-linux-x86_64.tar.gz" .
 
       - name: Build Windows binaries
@@ -65,10 +59,11 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          $version = $env:VERSION -replace '^v', ''
+          $version = $env:VERSION -replace '^helloorbit-v', ''
           New-Item -ItemType Directory -Force -Path dist, package | Out-Null
           Copy-Item target/release/helloorbit.exe, target/release/helloorbit-mcp.exe, target/release/helloorbit-action.exe -Destination package/
           Copy-Item LICENSE-MIT, LICENSE-APACHE, THIRD_PARTY_NOTICES.md, README.md -Destination package/
+          python scripts/stardust-open-notices.py package/THIRD_PARTY_NOTICES.md
           Compress-Archive -Path package/* -DestinationPath "dist/helloorbit-$version-windows-x86_64.zip"
 
       - name: Add macOS targets
@@ -86,7 +81,7 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          VERSION="${VERSION#v}"
+          VERSION="${VERSION#helloorbit-v}"
           mkdir -p dist package target/universal
           for binary in helloorbit helloorbit-mcp helloorbit-action; do
             lipo -create \
@@ -96,12 +91,8 @@ jobs:
             cp "target/universal/${binary}" package/
           done
           cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md README.md package/
+          python3 scripts/stardust-open-notices.py package/THIRD_PARTY_NOTICES.md
           tar -C package -czf "dist/helloorbit-${VERSION}-macos-universal.tar.gz" .
-
-      - name: Attest build provenance
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6
-        with:
-          subject-path: dist/*
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -117,12 +108,19 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: release-*
           merge-multiple: true
           path: dist
+
+      - name: Attest release archives
+        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6
+        with:
+          subject-path: dist/helloorbit-*
 
       - uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad
         with:
@@ -158,5 +156,6 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: gh release create "$TAG" dist/* --verify-tag --title "HelloOrbit $TAG" --generate-notes
