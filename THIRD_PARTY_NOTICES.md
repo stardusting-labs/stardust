@@ -54,3 +54,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## HelloOrbit MCP, CLI, and GitHub Action
+
+Copyright (c) 2026 Stardusting Labs
+
+This package is an original open client for the reviewed HelloOrbit MCP
+manifest. It does not include any server, engine, or paid-tool implementation.
+Dependencies retain their own licenses.
+
+Reviewed-manifest hashing uses sha2 0.11.3 (MIT OR Apache-2.0). Its upstream
+package includes LICENSE-MIT and LICENSE-APACHE, and no upstream NOTICE file.
+
+The Apache-2.0 option includes the Apache License 2.0 patent grant.
