@@ -349,7 +349,7 @@ fn layout_settings_inner(
                     PanelRow::Back => targets.push(Target {
                         line: index,
                         rect: Rect::new(width - PAD - 112.0, back_y, 112.0, 44.0),
-                        kind: TargetKind::Primary,
+                        kind: TargetKind::Secondary,
                     }),
                     PanelRow::Accept | PanelRow::Cancel => {}
                 }
@@ -743,7 +743,7 @@ fn paint_panel(
                     fonts,
                     target.rect,
                     tr(language, Msg::RowBack),
-                    ButtonKind::Primary,
+                    ButtonKind::Secondary,
                     line.focused,
                 );
             }
@@ -867,8 +867,8 @@ mod tests {
     use stardust_core::integrations::IntegrationKind;
     use stardust_core::pet::{PetScale, PetSkin};
     use stardust_core::settings::{
-        Key, LineKind, PanelEntry, PanelRow, PanelView, Row, SettingsModel, SettingsView,
-        SignInStage,
+        Key, LineKind, PanelEntry, PanelRow, PanelView, Row, SettingsAction, SettingsModel,
+        SettingsView, SignInStage,
     };
 
     fn view() -> SettingsView {
@@ -1007,7 +1007,44 @@ mod tests {
             let target = layout.target_for_line(index).unwrap();
             assert!(target.rect.w >= 32.0 && target.rect.h >= 32.0, "{kind:?}");
         }
-        assert_eq!(layout.primary_count(), 1);
+        assert_eq!(layout.primary_count(), 0);
+        let back = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Panel(PanelRow::Back))
+            .and_then(|index| layout.target_for_line(index))
+            .unwrap();
+        assert_eq!(back.kind, super::TargetKind::Secondary);
+    }
+
+    #[test]
+    fn send_test_works_while_its_integration_is_off() {
+        let view = view();
+        let mut model = SettingsModel::new(false);
+        model.open_panel();
+        let lines = model.lines(&view, Language::English);
+        let test = lines
+            .iter()
+            .position(|line| line.kind == LineKind::Panel(PanelRow::Test(1)))
+            .unwrap();
+        let mut focused = lines.iter().position(|line| line.focused).unwrap();
+        for _ in 0..20 {
+            if focused == test {
+                break;
+            }
+            assert_eq!(model.handle_key(Key::Down, &view), SettingsAction::Moved);
+            let lines = model.lines(&view, Language::English);
+            focused = lines.iter().position(|line| line.focused).unwrap();
+        }
+        assert_eq!(focused, test);
+        let lines = model.lines(&view, Language::English);
+        assert_eq!(lines[test].kind, LineKind::Panel(PanelRow::Test(1)));
+        assert!(!view.panel.as_ref().unwrap().entries[1].on);
+        assert_eq!(
+            model.handle_key(Key::Activate, &view),
+            SettingsAction::SendTest {
+                id: "pager".to_string()
+            }
+        );
     }
 
     #[test]
@@ -1242,6 +1279,20 @@ mod tests {
         );
         assert_eq!(layout.targets, plain_layout.targets);
         assert_ne!(pixels, plain);
+    }
+
+    #[test]
+    fn expiry_key_hints_and_save_hint_meet_aa_contrast_in_both_themes() {
+        for (theme_name, theme) in [("light", LIGHT), ("dark", DARK)] {
+            for (role, style) in [
+                ("expiry", super::muted_style(theme)),
+                ("key hint", super::muted_style(theme)),
+                ("changes save hint", super::muted_style(theme)),
+            ] {
+                let ratio = crate::ui::contrast_ratio(style.color, theme.background);
+                assert!(ratio >= 4.5, "{theme_name} {role} contrast is {ratio:.2}:1");
+            }
+        }
     }
 
     #[test]

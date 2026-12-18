@@ -19,6 +19,7 @@ pub struct Theme {
     pub primary: u32,
     pub primary_text: u32,
     pub focus: u32,
+    pub switch_off_border: u32,
 }
 
 pub const LIGHT: Theme = Theme {
@@ -30,6 +31,7 @@ pub const LIGHT: Theme = Theme {
     primary: 0x0015_171A,
     primary_text: 0x00FF_F8E7,
     focus: 0x0015_171A,
+    switch_off_border: 0x00C9_C2B4,
 };
 
 pub const DARK: Theme = Theme {
@@ -41,6 +43,7 @@ pub const DARK: Theme = Theme {
     primary: 0x00F5_F1E7,
     primary_text: 0x0015_171A,
     focus: 0x00F5_F1E7,
+    switch_off_border: 0x00B8_B4AB,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -459,6 +462,9 @@ impl<'a> Canvas<'a> {
             self.theme.border
         };
         self.rounded(track, 14.0, track_color);
+        if !on {
+            self.stroke_round(track, 14.0, 1.0, self.theme.switch_off_border);
+        }
         let thumb_x = if on {
             track.right() - 24.0
         } else {
@@ -540,8 +546,32 @@ impl<'a> Canvas<'a> {
 }
 
 #[cfg(test)]
+pub(crate) fn contrast_ratio(first: u32, second: u32) -> f32 {
+    fn channel(value: u32) -> f32 {
+        let value = (value & 0xFF) as f32 / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn luminance(color: u32) -> f32 {
+        0.2126 * channel(color >> 16) + 0.7152 * channel(color >> 8) + 0.0722 * channel(color)
+    }
+    let (first, second) = (luminance(first), luminance(second));
+    let (high, low) = if first >= second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    (high + 0.05) / (low + 0.05)
+}
+
+#[cfg(test)]
 mod tests {
-    use super::{ButtonKind, Canvas, Fonts, Rect, TextStyle, DARK, LIGHT, MIN_TARGET};
+    use super::{
+        contrast_ratio, ButtonKind, Canvas, Fonts, Rect, TextStyle, DARK, LIGHT, MIN_TARGET,
+    };
 
     fn canvas(pixels: &mut [u32], width: u32, height: u32, scale: f32) -> Canvas<'_> {
         Canvas::new(pixels, width, height, scale, LIGHT)
@@ -637,6 +667,19 @@ mod tests {
                 .any(|y| pixels[y * width + x] == LIGHT.text)
         });
         assert!(found, "the quiet label has an underline");
+    }
+
+    #[test]
+    fn the_dark_off_switch_has_a_visible_border() {
+        let ratio = contrast_ratio(DARK.switch_off_border, DARK.background);
+        assert!(ratio >= 4.5, "off switch border contrast is {ratio:.2}:1");
+        let (width, height) = (80usize, 60usize);
+        let mut pixels = vec![DARK.background; width * height];
+        let mut canvas = Canvas::new(&mut pixels, width as u32, height as u32, 1.0, DARK);
+        canvas.clear();
+        canvas.switch(Rect::new(10.0, 10.0, 48.0, 32.0), false, false);
+        drop(canvas);
+        assert_eq!(pixels[12 * width + 34], DARK.switch_off_border);
     }
 
     #[test]
