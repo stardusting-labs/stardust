@@ -121,17 +121,14 @@ pub async fn login() -> RuntimeResult<()> {
     let config = DeviceFlowConfig::from_env();
     let flow = DeviceFlow::new(config)?;
     let authorization = flow.request_authorization().await?;
-    println!(
-        "Open {} and enter code {}",
-        authorization.verification_uri, authorization.user_code
-    );
-    if let Some(complete) = authorization.verification_uri_complete.as_deref() {
-        println!("Verification link: {complete}");
-    }
-    if let Some(url) = authorization.browser_url()
-        && open::that_detached(url).is_err()
-    {
-        println!("Could not open a browser. Use the verification link above.");
+    println!("Your HelloOrbit sign-in code: {}", authorization.user_code);
+    if let Some(url) = authorization.browser_url() {
+        println!("Open this link: {url}");
+        if open::that_detached(url.as_str()).is_err() {
+            println!("Could not open a browser. Use the sign-in link above.");
+        }
+    } else {
+        println!("Open this link: {}", authorization.verification_uri);
     }
     let token = flow.wait_for_token(&authorization).await?;
     store_token_set(keyring_store().as_ref(), &token)?;

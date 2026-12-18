@@ -19,6 +19,9 @@ pub const DEVICE_TOKEN_PATH: &str = "/api/pqc/v1/account/device/token";
 pub const DEFAULT_DEVICE_URL: &str = "https://helloorbit.app/api/pqc/v1/account/device/code";
 pub const DEFAULT_TOKEN_URL: &str = "https://helloorbit.app/api/pqc/v1/account/device/token";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+const MIN_POLL_INTERVAL_SECONDS: u64 = 5;
+const MAX_POLL_INTERVAL_SECONDS: u64 = 300;
+const SLOW_DOWN_INCREMENT_SECONDS: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthMode {
@@ -345,11 +348,12 @@ impl fmt::Debug for DeviceAuthorization {
 
 impl DeviceAuthorization {
     #[must_use]
-    pub fn browser_url(&self) -> Option<&str> {
+    pub fn browser_url(&self) -> Option<Url> {
         self.verification_uri_complete
             .as_deref()
             .filter(|value| !value.is_empty())
             .or(Some(self.verification_uri.as_str()))
+            .and_then(|value| Url::parse(value).ok())
     }
 }
 
@@ -359,6 +363,8 @@ struct TokenResponse {
     expires_in: Option<u64>,
     token_type: Option<String>,
     error: Option<String>,
+    #[serde(default)]
+    interval: Option<u64>,
 }
 
 impl fmt::Debug for TokenResponse {
@@ -372,6 +378,7 @@ impl fmt::Debug for TokenResponse {
             .field("expires_in", &self.expires_in)
             .field("token_type", &self.token_type)
             .field("error", &self.error)
+            .field("interval", &self.interval)
             .finish()
     }
 }
@@ -379,18 +386,28 @@ impl fmt::Debug for TokenResponse {
 pub struct DeviceFlow {
     http: reqwest::Client,
     config: DeviceFlowConfig,
+    sign_in_url: Url,
 }
 
 impl DeviceFlow {
     pub fn new(config: DeviceFlowConfig) -> Result<Self, AuthError> {
         validate_auth_url(&config.device_authorization_url)?;
         validate_auth_url(&config.token_url)?;
+        if origin_for_url(&config.device_authorization_url)? != origin_for_url(&config.token_url)? {
+            return Err(AuthError::InvalidResponse);
+        }
+        let sign_in_url =
+            Url::parse(&config.device_authorization_url).map_err(|_| AuthError::InvalidResponse)?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| AuthError::ProviderUnavailable)?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            sign_in_url,
+        })
     }
 
     pub async fn request_authorization(&self) -> Result<DeviceAuthorization, AuthError> {
@@ -405,7 +422,7 @@ impl DeviceFlow {
         if !status.is_success() {
             return Err(AuthError::ProviderUnavailable);
         }
-        let authorization: DeviceAuthorization =
+        let mut authorization: DeviceAuthorization =
             serde_json::from_slice(&bytes).map_err(|_| AuthError::InvalidResponse)?;
         if authorization.device_code.is_empty()
             || authorization.user_code.is_empty()
@@ -416,11 +433,14 @@ impl DeviceFlow {
         {
             return Err(AuthError::InvalidResponse);
         }
-        validate_verification_url(&authorization.verification_uri)?;
+        let verification_url =
+            normalize_verification_url(&authorization.verification_uri, &self.sign_in_url)?;
+        authorization.verification_uri = verification_url.into();
         if let Some(complete) = authorization.verification_uri_complete.as_deref()
             && !complete.is_empty()
         {
-            validate_verification_url(complete)?;
+            let complete_url = normalize_verification_url(complete, &self.sign_in_url)?;
+            authorization.verification_uri_complete = Some(complete_url.into());
         }
         Ok(authorization)
     }
@@ -429,13 +449,21 @@ impl DeviceFlow {
         &self,
         authorization: &DeviceAuthorization,
     ) -> Result<TokenSet, AuthError> {
-        let interval = authorization.interval.unwrap_or(5).min(300);
+        let mut interval = authorization
+            .interval
+            .unwrap_or(MIN_POLL_INTERVAL_SECONDS)
+            .clamp(MIN_POLL_INTERVAL_SECONDS, MAX_POLL_INTERVAL_SECONDS);
         let origin = origin_for_url(&self.config.token_url)?;
         let deadline =
-            std::time::Instant::now() + Duration::from_secs(authorization.expires_in.min(3_600));
+            tokio::time::Instant::now() + Duration::from_secs(authorization.expires_in.min(3_600));
         loop {
-            tokio::time::sleep(Duration::from_secs(interval)).await;
-            if std::time::Instant::now() >= deadline {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(AuthError::Denied);
+            }
+            let wait = Duration::from_secs(interval).min(deadline.duration_since(now));
+            tokio::time::sleep(wait).await;
+            if tokio::time::Instant::now() >= deadline {
                 return Err(AuthError::Denied);
             }
             let response = self
@@ -455,7 +483,7 @@ impl DeviceFlow {
                 match error {
                     "authorization_pending" => continue,
                     "slow_down" => {
-                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        interval = next_slow_down_interval(interval, token.interval);
                         continue;
                     }
                     "access_denied" | "expired_token" => return Err(AuthError::Denied),
@@ -499,19 +527,29 @@ async fn read_response(
     Ok((status, bytes.to_vec()))
 }
 
-fn validate_verification_url(value: &str) -> Result<(), AuthError> {
+fn normalize_verification_url(value: &str, sign_in_url: &Url) -> Result<Url, AuthError> {
     if value.is_empty() || value.len() > 2048 || value.chars().any(char::is_control) {
         return Err(AuthError::InvalidResponse);
     }
     let url = Url::parse(value).map_err(|_| AuthError::InvalidResponse)?;
-    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+    if url.scheme() != "https"
+        || url.host().is_none()
+        || url.host() != sign_in_url.host()
+        || url.port_or_known_default() != sign_in_url.port_or_known_default()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
         return Err(AuthError::InvalidResponse);
     }
-    match url.scheme() {
-        "https" => Ok(()),
-        "http" if is_loopback(&url) => Ok(()),
-        _ => Err(AuthError::InvalidResponse),
-    }
+    Ok(url)
+}
+
+fn next_slow_down_interval(current: u64, advertised: Option<u64>) -> u64 {
+    current
+        .saturating_add(SLOW_DOWN_INCREMENT_SECONDS)
+        .max(advertised.unwrap_or(0))
+        .clamp(MIN_POLL_INTERVAL_SECONDS, MAX_POLL_INTERVAL_SECONDS)
 }
 
 fn validate_auth_url(value: &str) -> Result<(), AuthError> {
@@ -576,31 +614,74 @@ mod tests {
     #[test]
     fn browser_url_prefers_the_complete_verification_link() {
         let complete = "https://helloorbit.app/activate?code=ABCD-EFGH";
-        assert_eq!(authorization(Some(complete)).browser_url(), Some(complete));
         assert_eq!(
-            authorization(Some("")).browser_url(),
-            Some("https://helloorbit.app/activate")
+            authorization(Some(complete))
+                .browser_url()
+                .unwrap()
+                .as_str(),
+            complete
+        );
+        assert_eq!(
+            authorization(Some("")).browser_url().unwrap().as_str(),
+            "https://helloorbit.app/activate"
+        );
+    }
+
+    fn sign_in_url() -> Url {
+        Url::parse("https://helloorbit.app/api/pqc/v1/account/device/code").unwrap()
+    }
+
+    #[test]
+    fn verification_url_requires_https_on_the_sign_in_host_and_port() {
+        let sign_in = sign_in_url();
+        for value in [
+            "javascript:alert(1)",
+            "file:///tmp/activate",
+            "http://127.0.0.1:8080/activate",
+            "http://helloorbit.app/activate",
+            "https://user:pass@helloorbit.app/activate",
+            "https://helloorbit.app/activate#fragment",
+            "https://helloorbit.app/activate\n",
+            "https://helloorbit.app.evil.example/activate",
+            "https://evil.example/activate",
+            "https://helloorbit.app:444/activate",
+        ] {
+            assert!(
+                normalize_verification_url(value, &sign_in).is_err(),
+                "accepted {value:?}"
+            );
+        }
+        for value in [
+            "https://helloorbit.app/activate",
+            "https://helloorbit.app/activate?code=ABCD-EFGH",
+            "https://helloorbit.app:443/activate",
+        ] {
+            assert!(
+                normalize_verification_url(value, &sign_in).is_ok(),
+                "rejected {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn verification_url_is_parsed_before_it_is_printed_or_opened() {
+        let normalized = normalize_verification_url(
+            "https://helloorbit.app/activate path?code=ABCD EFGH",
+            &sign_in_url(),
+        )
+        .unwrap();
+        assert_eq!(
+            normalized.as_str(),
+            "https://helloorbit.app/activate%20path?code=ABCD%20EFGH"
         );
     }
 
     #[test]
-    fn verification_url_rejects_non_web_and_control_characters() {
-        for value in [
-            "javascript:alert(1)",
-            "file:///tmp/activate",
-            "https://user:pass@helloorbit.app/activate",
-            "https://helloorbit.app/activate\n",
-            "http://example.com/activate",
-        ] {
-            assert!(
-                validate_verification_url(value).is_err(),
-                "accepted {value:?}"
-            );
-        }
-        assert!(validate_verification_url("https://helloorbit.app/activate").is_ok());
-        assert!(
-            validate_verification_url("https://helloorbit.app/activate?code=ABCD-EFGH").is_ok()
-        );
-        assert!(validate_verification_url("http://127.0.0.1:8080/activate").is_ok());
+    fn slow_down_adds_five_seconds_and_keeps_a_larger_server_interval() {
+        assert_eq!(next_slow_down_interval(5, None), 10);
+        assert_eq!(next_slow_down_interval(10, Some(7)), 15);
+        assert_eq!(next_slow_down_interval(10, Some(20)), 20);
+        assert_eq!(next_slow_down_interval(298, None), 300);
+        assert_eq!(next_slow_down_interval(300, Some(1_000)), 300);
     }
 }
