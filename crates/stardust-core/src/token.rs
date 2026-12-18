@@ -1,6 +1,6 @@
 //! Keychain record for a short-lived access token.
 //!
-//! The access token from ORBIT device sign-in is stored here. Callers can
+//! The access token from HelloOrbit device sign-in is stored here. Callers can
 //! store a token only when it expires within 5 minutes. Debug output redacts
 //! the secret. The desktop API v1 issues no refresh token.
 

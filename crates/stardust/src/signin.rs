@@ -1,4 +1,4 @@
-//! ORBIT device-code sign-in.
+//! HelloOrbit device-code sign-in.
 //!
 //! The user code is printed or shown in the settings window. The device
 //! code and the access token are not. Tokens are stored in the OS keychain.
@@ -25,13 +25,13 @@ pub fn sign_in(config: &Config) -> Result<(), String> {
         return Err("a sign-in is already running".to_string());
     }
     sign_in_with(config, &live, &mut |user_code, url, origin| {
-        println!("Enter this code on the ORBIT account page: {user_code}");
+        println!("Enter this code on the HelloOrbit account page: {user_code}");
         if let Some(url) = url {
             println!("{url}");
         } else if let Some(origin) = origin {
             println!("Open {origin} and enter the code there.");
         } else {
-            println!("Open the ORBIT account page in your browser and enter the code there.");
+            println!("Open the HelloOrbit account page in your browser and enter the code there.");
         }
     })?;
     println!("Signed in. The access token is in the system keychain.");

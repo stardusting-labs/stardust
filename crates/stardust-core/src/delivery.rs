@@ -31,7 +31,7 @@ pub enum Outcome {
     /// No destination or secret to send with.
     NotReady,
     NeedsConsent,
-    /// Something was waiting and no longer is: the alert left ORBIT's list.
+    /// Something was waiting and no longer is: the alert left HelloOrbit's list.
     NothingWaiting,
     TestSending,
     TestSent,

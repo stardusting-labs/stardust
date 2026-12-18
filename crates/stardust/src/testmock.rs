@@ -1,4 +1,4 @@
-//! A loopback stand-in for the ORBIT routes, for tests of the check timer.
+//! A loopback stand-in for the HelloOrbit routes, for tests of the check timer.
 //!
 //! std only. One request per connection, bound to 127.0.0.1, so no test here
 //! can reach a real host. `stardust-core` has its own for its own tests; that

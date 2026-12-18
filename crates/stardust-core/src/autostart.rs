@@ -106,7 +106,7 @@ pub fn desktop_entry(exe: &Path) -> Result<String, AutostartError> {
     }
     let quoted = format!("\"{}\"", exe.replace('%', "%%"));
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Stardust\nComment=ORBIT tray companion\nExec={quoted}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Stardust\nComment=HelloOrbit tray companion\nExec={quoted}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     ))
 }
 

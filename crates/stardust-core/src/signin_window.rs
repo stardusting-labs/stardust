@@ -225,13 +225,13 @@ impl SignInLine {
 pub struct SignInModel {
     stage: Stage,
     focus: usize,
-    /// The ORBIT host, without a scheme.
+    /// The HelloOrbit host, without a scheme.
     host: String,
     input_after: Instant,
 }
 
 impl SignInModel {
-    /// The window opens asking ORBIT for a code.
+    /// The window opens asking HelloOrbit for a code.
     pub fn requesting(host: impl Into<String>, now: Instant) -> Self {
         Self {
             stage: Stage::Requesting,
@@ -299,7 +299,7 @@ impl SignInModel {
         );
     }
 
-    /// The last poll reached ORBIT, or did not. Only for the code on screen;
+    /// The last poll reached HelloOrbit, or did not. Only for the code on screen;
     /// returns whether anything changed.
     pub fn on_connection(&mut self, user_code: &str, reachable: bool) -> bool {
         if let Stage::Waiting {
@@ -977,12 +977,12 @@ mod tests {
         model.on_connection("ABCD-EFGH", false);
         assert_eq!(
             model.title(ENGLISH),
-            "Stardust sign-in - Enter code ABCD-EFGH - Cannot reach ORBIT. Still trying"
+            "Stardust sign-in - Enter code ABCD-EFGH - Cannot reach HelloOrbit. Still trying"
         );
         model.on_end(SignInEnd::Denied, t0);
         assert_eq!(
             model.title(ENGLISH),
-            "Stardust sign-in - ORBIT denied this sign-in"
+            "Stardust sign-in - HelloOrbit denied this sign-in"
         );
     }
 
@@ -992,13 +992,13 @@ mod tests {
         let cases = [
             (
                 SignInEnd::Denied,
-                "ORBIT denied this sign-in",
+                "HelloOrbit denied this sign-in",
                 SignInRow::TryAgain,
             ),
             (SignInEnd::Expired, "This code expired", SignInRow::NewCode),
             (
                 SignInEnd::Offline,
-                "Cannot reach ORBIT",
+                "Cannot reach HelloOrbit",
                 SignInRow::TryAgain,
             ),
             (
@@ -1008,17 +1008,15 @@ mod tests {
             ),
             (
                 SignInEnd::KeychainFailed,
-                "ORBIT approved, but the system keychain did not save",
+                "HelloOrbit approved, but the system keychain did not save the sign-in",
                 SignInRow::TryAgain,
             ),
         ];
         for (end, message, first) in cases {
             let mut model = waiting(t0);
             model.on_end(end, t0);
-            assert!(
-                line_text(&model, t0).contains(&message.to_string()),
-                "{end:?}"
-            );
+            let shown = line_text(&model, t0).join(" ");
+            assert!(shown.contains(message), "{end:?}: {shown}");
             assert_eq!(model.rows(), [first, SignInRow::NotNow], "{end:?}");
             assert_eq!(model.focused(), Some(first), "focus never lands on Cancel");
             let after = t0 + INPUT_GUARD;
@@ -1149,14 +1147,18 @@ mod tests {
             (
                 None,
                 open.clone(),
-                "Open the ORBIT account page in your browser.",
+                "Open the HelloOrbit account page in your browser.",
             ),
             (
                 too_long.clone(),
                 None,
-                "Open the ORBIT account page in your browser.",
+                "Open the HelloOrbit account page in your browser.",
             ),
-            (None, None, "Open the ORBIT account page in your browser."),
+            (
+                None,
+                None,
+                "Open the HelloOrbit account page in your browser.",
+            ),
         ] {
             let mut model = SignInModel::requesting("helloorbit.app", t0);
             model.on_code(
@@ -1195,7 +1197,7 @@ mod tests {
         model.note_browser_failed();
         let text = line_text(&model, t0);
         assert!(
-            text.contains(&"No browser opened. Go to the ORBIT account page".to_string()),
+            text.contains(&"No browser opened. Go to the HelloOrbit account page".to_string()),
             "{text:?}"
         );
         assert!(!text.iter().any(|line| line.contains("address above")));
@@ -1320,7 +1322,7 @@ mod tests {
         );
         assert_eq!(model.rows(), [SignInRow::Copy, SignInRow::Cancel]);
         assert!(line_text(&model, t0)
-            .contains(&"Open the ORBIT account page in your browser.".to_string()));
+            .contains(&"Open the HelloOrbit account page in your browser.".to_string()));
     }
 
     #[test]
@@ -1364,7 +1366,7 @@ mod tests {
             assert_eq!(wrapped.join(""), address);
             assert!(wrapped.iter().all(|line| line.len() <= COLUMNS));
         }
-        let text = "ORBIT approved, but the system keychain did not save the sign-in";
+        let text = "HelloOrbit approved, but the system keychain did not save the sign-in";
         let wrapped = wrap_words(text, COLUMNS);
         assert_eq!(wrapped.join(" "), text);
         assert!(wrapped.iter().all(|line| line.len() <= COLUMNS));
@@ -1441,7 +1443,9 @@ mod tests {
         assert!(!model.on_connection("OTHR-CODE", false), "an old flow");
         assert!(!model.on_connection("ABCD-EFGH", true), "no change");
         assert!(model.on_connection("ABCD-EFGH", false));
-        assert!(line_text(&model, t0).contains(&"Cannot reach ORBIT. Still trying".to_string()));
+        assert!(
+            line_text(&model, t0).contains(&"Cannot reach HelloOrbit. Still trying".to_string())
+        );
         assert!(
             line_text(&model, t0).contains(&"Code expires in 9:42".to_string()),
             "the code and the countdown stay"
@@ -1461,7 +1465,7 @@ mod tests {
         assert_eq!(model.rows(), [SignInRow::TryAgain, SignInRow::NotNow]);
         model.start_over(t0);
         assert_eq!(model.rows(), [SignInRow::Cancel]);
-        assert!(line_text(&model, t0).contains(&"Asking ORBIT for a code...".to_string()));
+        assert!(line_text(&model, t0).contains(&"Asking HelloOrbit for a code...".to_string()));
         let keychain = SignInModel::keychain_unreadable("h", t0);
         assert!(keychain.is_keychain_unreadable());
         assert_eq!(keychain.rows(), [SignInRow::TryAgain, SignInRow::NotNow]);

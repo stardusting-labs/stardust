@@ -1,6 +1,6 @@
 //! MCP JSON-RPC helpers.
 //!
-//! ORBIT's outbound webhook draft describes an MCP server as a later addition.
+//! HelloOrbit's outbound webhook draft describes an MCP server as a later addition.
 //! This module builds the client requests and stays idle until a saved
 //! endpoint and token exist. Slack's hosted MCP is optional and uses OAuth.
 

@@ -113,7 +113,7 @@ pub enum CharacterAction {
 
 pub fn usage() -> String {
     "\
-Stardust shows ORBIT check results on a schedule you set.
+Stardust shows HelloOrbit check results on a schedule you set.
 
 Usage:
   stardust [--config PATH] [--headless]
@@ -159,9 +159,9 @@ The tray lists 1, 30, and 60 minute suggestions. A typed interval is set with sc
 Checks run at the next interval step or clock time, whichever comes first.
 A high-severity item is shown from the check that observed it.
 The tray pet is an astronaut or a star. Choose the skin and a 2x or 3x size from the tray menu.
-sign-in stores an ORBIT access token in the system keychain. The default server is https://helloorbit.app.
+sign-in stores a HelloOrbit access token in the system keychain. The default server is https://helloorbit.app.
 Set server_base_url in the config file, or STARDUST_SERVER_URL, to use another server.
-An ORBIT sign-in lasts at most 5 minutes. Sign in again after it expires.
+A HelloOrbit sign-in lasts at most 5 minutes. Sign in again after it expires.
 Settings and sign-in are also in the tray menu. The first start opens the settings window.
 autostart on starts Stardust when you log in. It is off until you turn it on.
 
@@ -170,7 +170,7 @@ Every integration stays off until enable. A destination URL, signing secret, rou
 Pass - as URL, SIGNING_SECRET, TOKEN, or ROUTING_KEY to read it from standard input, which keeps it out of the process list and shell history.
 
 NAME is auto-sign-in, jittered-backoff, routing, or launch-sign-in-window. Each feature is off until turned on. Quit Stardust before changing one.
-auto-sign-in opens the ORBIT sign-in page from the check timer on the first start and shows the connection in the tray.
+auto-sign-in opens the HelloOrbit sign-in page from the check timer on the first start and shows the connection in the tray.
 launch-sign-in-window opens a sign-in window when Stardust starts with no usable sign-in, and adds the connection and Sign out to the tray.
 jittered-backoff waits a random time, up to a limit that doubles and stops at 15 minutes, after a failed check.
 routing sends one message per new alert to each enabled slack, teams, discord, and pagerduty integration,

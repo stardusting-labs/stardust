@@ -39,7 +39,7 @@ impl DeviceGrant for crate::http::HttpOrbitClient {
     }
 }
 
-/// What the tray says about the ORBIT connection when auto sign-in is on.
+/// What the tray says about the HelloOrbit connection when auto sign-in is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectStatus {
     Connecting,
@@ -69,7 +69,7 @@ pub enum FlowPhase {
     Idle,
     /// Waiting for the browser. The user code is not a secret.
     Waiting { user_code: String },
-    /// The last poll did not reach ORBIT. Polling continues with backoff.
+    /// The last poll did not reach HelloOrbit. Polling continues with backoff.
     Offline { user_code: String },
 }
 
@@ -117,7 +117,7 @@ pub enum FlowStep {
     Wait(Duration),
     /// The browser has not approved yet. Next poll after this long.
     Pending(Duration),
-    /// The poll did not reach ORBIT. Next poll after this backoff.
+    /// The poll did not reach HelloOrbit. Next poll after this backoff.
     Offline(Duration),
     Approved(DeviceTokenResponse),
     /// Expired, denied, or refused. The flow is over until the user starts
@@ -161,7 +161,7 @@ impl fmt::Debug for DeviceFlow {
 }
 
 impl DeviceFlow {
-    /// Ask ORBIT for a device code. The first poll waits one interval.
+    /// Ask HelloOrbit for a device code. The first poll waits one interval.
     ///
     /// `clock` is read after the answer arrives, so a slow request does not
     /// bring the first poll forward or the expiry back.
@@ -728,7 +728,7 @@ mod tests {
         );
         assert_eq!(
             status_line(&waiting, ObservedCheck::Waiting, false, Language::English),
-            "ORBIT: Connecting... ABCD-EFGH"
+            "HelloOrbit: Connecting... ABCD-EFGH"
         );
         assert_eq!(
             status_line(
@@ -737,7 +737,7 @@ mod tests {
                 true,
                 Language::English
             ),
-            "ORBIT: Offline"
+            "HelloOrbit: Offline"
         );
     }
 }

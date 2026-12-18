@@ -418,7 +418,7 @@ pub(crate) fn save_url(
         }
         IntegrationKind::OrbitMcp => {
             if signing_secret.is_some() {
-                return Err("ORBIT MCP does not take a signing secret".to_string());
+                return Err("HelloOrbit MCP does not take a signing secret".to_string());
             }
             config
                 .set_integration_endpoint(id, &checked.url)
@@ -1101,7 +1101,7 @@ mod tests {
             assert_eq!(
                 said,
                 "ops sends each alert to hooks.slack.com.\n\
-                 Alert title, severity, time, and ORBIT link. Nothing else.\n\
+                 Alert title, severity, time, and HelloOrbit link. Nothing else.\n\
                  Type yes to accept and turn it on:\n"
             );
             assert!(!said.contains("services/T000"), "never the URL");

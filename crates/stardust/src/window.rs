@@ -950,7 +950,7 @@ impl PopupApp {
     }
 
     /// A phase change from the check timer: the last poll did or did not
-    /// reach ORBIT.
+    /// reach HelloOrbit.
     fn sync_sign_in_phase(&mut self) {
         let (user_code, reachable, event) = match self.session.live.phase() {
             FlowPhase::Waiting { user_code } => (user_code, true, SessionEvent::PollPending),
@@ -1676,7 +1676,7 @@ impl ApplicationHandler<Wake> for PopupApp {
     }
 }
 
-/// The ORBIT host, without a scheme.
+/// The HelloOrbit host, without a scheme.
 fn server_host(config: &Config) -> String {
     let server = resolve_server_base(
         config.server_base_url(),

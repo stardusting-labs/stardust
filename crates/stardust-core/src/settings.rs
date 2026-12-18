@@ -79,7 +79,7 @@ pub struct SettingsView {
     pub character_visible: bool,
     pub skin: PetSkin,
     pub scale: PetScale,
-    /// The ORBIT host shown on the account row, without a scheme.
+    /// The HelloOrbit host shown on the account row, without a scheme.
     pub server_host: String,
     /// Only with the integrations panel on.
     pub panel: Option<PanelView>,
@@ -582,7 +582,7 @@ impl SettingsModel {
                 tr(language, Msg::SignInWaiting).to_string()
             }
             (SignInStage::Waiting { user_code }, _) => {
-                format!("{}: {user_code}", tr(language, Msg::WaitingForApproval))
+                format!("{}: {user_code}", tr(language, Msg::AccountCode))
             }
             (SignInStage::Unavailable, _) => tr(language, Msg::SignInUnavailable).to_string(),
             (SignInStage::Expired, _) => tr(language, Msg::SignInExpired).to_string(),
@@ -1071,10 +1071,16 @@ mod tests {
         for line in &lines {
             assert_eq!(find_disallowed_copy(&line.text), None, "{}", line.text);
             assert!(line.text.is_ascii(), "{}", line.text);
+            assert!(
+                line.text.chars().count() <= super::SETTINGS_COLUMNS,
+                "{}: {} columns",
+                line.text,
+                line.text.chars().count()
+            );
         }
         assert!(model
             .focus_label(&view, Language::English)
-            .starts_with("Stardust settings - Sign in to ORBIT"));
+            .starts_with("Stardust settings - Sign in to HelloOrbit"));
     }
 
     #[test]
@@ -1485,7 +1491,7 @@ mod tests {
             let off = shown(&records, &DeliveryBoard::default());
             let mut model = open(&off);
             let found = lines(&model, &off);
-            assert_eq!(found[2].text, "> [off] ORBIT MCP: orbit");
+            assert_eq!(found[2].text, "> [off] HelloOrbit MCP: orbit");
             assert_eq!(found[3].text, "    No alert delivery - helloorbit.app");
             assert!(!found.iter().any(|line| line.text.contains("Send test")));
             assert_eq!(

@@ -1,4 +1,4 @@
-//! Local stand-in for the ORBIT device sign-in and desktop routes.
+//! Local stand-in for the HelloOrbit device sign-in and desktop routes.
 //!
 //! `scripts/measure-idle-lane.sh` uses it so a signed-in idle run has a
 //! server to talk to. Standard library only:

@@ -1,6 +1,6 @@
 [package]
 name = "stardust"
-description = "Tray companion that shows ORBIT check results"
+description = "Tray companion that shows HelloOrbit check results"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

@@ -1,8 +1,8 @@
 //! Shared logic for the Stardust tray app.
 //!
-//! Device sign-in follows the ORBIT account routes. [`http`] calls the
+//! Device sign-in follows the HelloOrbit account routes. [`http`] calls the
 //! desktop status and alerts routes. Webhook helpers still do not open a
-//! socket; only the ORBIT client does.
+//! socket; only the HelloOrbit client does.
 
 #![forbid(unsafe_code)]
 

@@ -53,7 +53,7 @@ fn alert_json(name: &str, severity: &str) -> String {
     )
 }
 
-/// ORBIT's device sign-in and desktop routes. The desktop routes answer only
+/// HelloOrbit's device sign-in and desktop routes. The desktop routes answer only
 /// to the token the sign-in gave out.
 fn orbit(alerts: Arc<Mutex<Vec<String>>>) -> TestServer {
     TestServer::start(move |request| {
@@ -93,7 +93,7 @@ fn orbit(alerts: Arc<Mutex<Vec<String>>>) -> TestServer {
     })
 }
 
-/// One signed-in computer: the ORBIT client, its token store, and its config
+/// One signed-in computer: the HelloOrbit client, its token store, and its config
 /// with the panel on and each integration accepted the way a person would.
 struct Computer {
     client: HttpOrbitClient,
@@ -186,7 +186,7 @@ impl Computer {
             .items
     }
 
-    /// One check the way the app runs it. The links use the default ORBIT
+    /// One check the way the app runs it. The links use the default HelloOrbit
     /// address as text, because a sink takes only https links.
     fn check(&mut self, transport: &LocalTransport) -> (Vec<usize>, Vec<(String, Outcome)>) {
         let items = self.alerts();

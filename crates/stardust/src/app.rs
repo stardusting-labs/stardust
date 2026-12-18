@@ -782,7 +782,7 @@ fn run_requests<S: TokenStore + SecretStore>(
     }
     let requests = live.take_flow_requests();
     // Only the launch sign-in window asks for this. The code stays valid on
-    // ORBIT until it expires, because no route cancels it; this computer just
+    // HelloOrbit until it expires, because no route cancels it; this computer just
     // stops polling.
     if requests.cancel {
         let dropped = flow.take().is_some();
@@ -1444,7 +1444,7 @@ fn refresh_tray(config: &Mutex<Config>, live: &LivePet, tray: &RefCell<Option<Tr
 fn print_sign_in(update: &SignInUpdate) {
     match update {
         SignInUpdate::Code(user_code) => {
-            println!("Enter this code on the ORBIT account page: {user_code}");
+            println!("Enter this code on the HelloOrbit account page: {user_code}");
         }
         SignInUpdate::Done => println!("Signed in. The access token is in the system keychain."),
         SignInUpdate::Failed => println!("Sign-in did not finish. Choose Sign in to try again."),
@@ -1452,13 +1452,13 @@ fn print_sign_in(update: &SignInUpdate) {
             // No browser opens by itself with this flow, so the address is
             // the way there.
             println!(
-                "Enter this code on the ORBIT account page: {}",
+                "Enter this code on the HelloOrbit account page: {}",
                 code.user_code
             );
             match &code.address {
                 Some(address) => println!("https://{address}"),
                 None => println!(
-                    "Open the ORBIT account page in your browser and enter the code there."
+                    "Open the HelloOrbit account page in your browser and enter the code there."
                 ),
             }
         }

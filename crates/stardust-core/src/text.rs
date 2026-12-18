@@ -30,7 +30,7 @@ pub struct MenuText {
     pub integrations: String,
     pub pet_skin: PetSkin,
     pub pet_scale: PetScale,
-    /// ORBIT connection line. Only with auto sign-in or the launch sign-in
+    /// HelloOrbit connection line. Only with auto sign-in or the launch sign-in
     /// window on.
     pub status: Option<String>,
     pub session_expiry: Option<String>,
@@ -398,7 +398,10 @@ mod tests {
             false,
             Language::English,
         );
-        assert_eq!(on.status.as_deref(), Some("ORBIT: Connecting... ABCD-EFGH"));
+        assert_eq!(
+            on.status.as_deref(),
+            Some("HelloOrbit: Connecting... ABCD-EFGH")
+        );
         assert_eq!(
             on.tests,
             vec![("test-send:chat".to_string(), "Send test: chat".to_string())]
@@ -483,6 +486,9 @@ mod tests {
         assert_eq!(line(&config).status, None);
         assert_eq!(line(&config).account, TrayAccount::SignIn);
         config.set_feature(Feature::LaunchSignInWindow, true);
-        assert_eq!(line(&config).status.as_deref(), Some("ORBIT: Signed out"));
+        assert_eq!(
+            line(&config).status.as_deref(),
+            Some("HelloOrbit: Signed out")
+        );
     }
 }
