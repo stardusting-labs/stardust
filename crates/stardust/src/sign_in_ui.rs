@@ -14,7 +14,9 @@ use stardust_core::signin_window::{SignInLine, SignInLineKind, SignInRow};
 
 pub const LOGICAL_WIDTH: f32 = WINDOW_WIDTH;
 /// The waiting-for-a-code state, as drawn.
+#[cfg(test)]
 pub const LOGICAL_HEIGHT: f32 = 418.0;
+#[cfg(test)]
 pub const SIGNED_IN_HEIGHT: f32 = 300.0;
 pub const ENDED_HEIGHT: f32 = 212.0;
 

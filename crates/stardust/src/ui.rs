@@ -199,6 +199,7 @@ impl<'a> Canvas<'a> {
         )
     }
 
+    #[cfg(test)]
     pub fn clear(&mut self) {
         self.pixels.fill(self.theme.background);
     }
@@ -629,6 +630,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn choice(&mut self, fonts: &Fonts, rect: Rect, value: &str, focused: bool) {
         let style = TextStyle::new(14.0, self.theme.muted);
         let value = self.fit_text(fonts, value, style, rect.w - 24.0);
@@ -744,6 +746,7 @@ pub fn paint_title_bar(
     }
 }
 
+#[cfg(test)]
 pub fn contrast_ratio(first: u32, second: u32) -> f32 {
     fn channel(value: u32) -> f32 {
         let value = (value & 0xFF) as f32 / 255.0;
@@ -856,7 +859,6 @@ mod tests {
         let mut canvas = Canvas::new(&mut pixels, width as u32, height as u32, 1.0, LIGHT);
         canvas.clear();
         canvas.button(&fonts, rect, "Cancel", ButtonKind::Quiet, false);
-        drop(canvas);
         assert_eq!(pixels[22 * width + 22], LIGHT.background);
         let text_x = rect.x + (rect.w - text_w) / 2.0;
         let text_y = rect.y + (rect.h - line_h) / 2.0;
@@ -877,7 +879,6 @@ mod tests {
         let mut canvas = Canvas::new(&mut pixels, width as u32, height as u32, 1.0, DARK);
         canvas.clear();
         canvas.switch(Rect::new(10.0, 10.0, 38.0, 22.0), false, false);
-        drop(canvas);
         assert_eq!(pixels[12 * width + 34], DARK.switch_off_border);
     }
 

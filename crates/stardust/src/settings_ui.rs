@@ -627,10 +627,13 @@ fn paint_account(
     view: &SettingsView,
     line: &Line,
     rect: Rect,
-    scale: f32,
 ) {
     let theme = canvas.theme;
-    let image = crate::sprites::pet_face(view.skin, PetPose::Normal, (48.0 * scale).round() as u32);
+    let image = crate::sprites::pet_face(
+        view.skin,
+        PetPose::Normal,
+        (48.0 * canvas.scale).round() as u32,
+    );
     canvas.image(&image, Rect::new(PAD, 56.0, 48.0, 48.0));
     if view.signed_in {
         let strong = TextStyle::new(15.0, theme.text).weight(600);
@@ -730,7 +733,6 @@ fn paint_main(
     language: Language,
     layout: &SettingsLayout,
     errors: &SettingsErrors,
-    scale: f32,
 ) {
     for (index, line) in lines.iter().enumerate() {
         match line.kind {
@@ -747,7 +749,7 @@ fn paint_main(
                     canvas.fill_rect(Rect::new(PAD, rect.y, CONTENT_W, 1.0), canvas.theme.border);
                 }
                 match row {
-                    Row::Account => paint_account(canvas, fonts, view, line, rect, scale),
+                    Row::Account => paint_account(canvas, fonts, view, line, rect),
                     Row::StartAtLogin | Row::ShowCharacter => {
                         paint_switch_row(canvas, fonts, rect, row, view, language, line)
                     }
@@ -1019,16 +1021,7 @@ pub fn paint_settings(
     };
     let _ = paint_title_bar(&mut canvas, fonts, title, screen == Screen::Panel);
     match screen {
-        Screen::Main => paint_main(
-            &mut canvas,
-            fonts,
-            lines,
-            view,
-            language,
-            &layout,
-            errors,
-            scale,
-        ),
+        Screen::Main => paint_main(&mut canvas, fonts, lines, view, language, &layout, errors),
         Screen::Panel => paint_panel(&mut canvas, fonts, lines, view, language, &layout, errors),
         Screen::Consent => paint_consent(&mut canvas, fonts, lines, language, &layout),
     }
@@ -1161,7 +1154,6 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, line)| matches!(line.kind, LineKind::Choice(_)))
-            .map(|(index, line)| (index, line))
             .collect();
         assert_eq!(choices.len(), 3);
         assert!(choices.iter().all(|(_, line)| line.text != "2x"));

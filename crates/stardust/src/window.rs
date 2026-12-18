@@ -640,7 +640,7 @@ impl PopupApp {
             .into_iter()
             .chain(settings.layout.back)
             .any(|rect| rect.contains(x, y));
-        if y >= 0.0 && y < TITLE_HEIGHT && !on_action {
+        if (0.0..TITLE_HEIGHT).contains(&y) && !on_action {
             let _ = settings.surface.window().drag_window();
         }
     }
@@ -652,7 +652,7 @@ impl PopupApp {
         let x = window.cursor_x;
         let y = window.cursor_y;
         let on_close = window.layout.close.is_some_and(|rect| rect.contains(x, y));
-        if y >= 0.0 && y < TITLE_HEIGHT && !on_close {
+        if (0.0..TITLE_HEIGHT).contains(&y) && !on_close {
             let _ = window.surface.window().drag_window();
         }
     }
