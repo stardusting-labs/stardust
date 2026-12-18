@@ -112,7 +112,8 @@ fn sign_in_stage_for(session: Option<&SessionModel>, phase: &FlowPhase) -> SignI
 struct SettingsWindow {
     surface: SbSurface,
     model: SettingsModel,
-    cursor_y: f64,
+    cursor_x: f32,
+    cursor_y: f32,
     layout: settings_ui::SettingsLayout,
     /// Clicks before this are dropped: a click just changed the page, and the
     /// second click of a double-click would land on the new one.
@@ -432,6 +433,7 @@ impl PopupApp {
                 self.settings = Some(SettingsWindow {
                     surface,
                     model,
+                    cursor_x: -1.0,
                     cursor_y: -1.0,
                     layout: settings_ui::SettingsLayout::default(),
                     clicks_after: None,
@@ -581,12 +583,11 @@ impl PopupApp {
     }
 
     fn on_settings_click(&mut self, event_loop: &ActiveEventLoop) {
-        let scale = text_scale(self.session.live.scale_factor());
         let view = self.settings_view();
         let Some(settings) = self.settings.as_mut() else {
             return;
         };
-        let Some(index) = line_at(settings.cursor_y, scale) else {
+        let Some(index) = settings.layout.hit(settings.cursor_x, settings.cursor_y) else {
             return;
         };
         let now = Instant::now();
@@ -1554,7 +1555,9 @@ impl ApplicationHandler<Wake> for PopupApp {
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(settings) = self.settings.as_mut() {
-                        settings.cursor_y = position.y;
+                        let scale = settings.surface.window().scale_factor();
+                        settings.cursor_x = (position.x / scale) as f32;
+                        settings.cursor_y = (position.y / scale) as f32;
                     }
                 }
                 WindowEvent::MouseInput {
