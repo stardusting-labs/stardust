@@ -192,6 +192,8 @@ pub enum Tick {
 pub enum SignInLineKind {
     Title,
     Info,
+    /// Secondary status that stays on one line and uses the quiet text style.
+    Quiet,
     /// Drawn large, across this line and the [`SignInLineKind::CodeGap`] below.
     Code,
     CodeGap,
@@ -499,25 +501,23 @@ impl SignInModel {
                 lines.push(SignInLine::blank());
                 info(&mut lines, tr(language, Msg::SignInCheckYouStarted));
                 lines.push(SignInLine::blank());
-                info(
-                    &mut lines,
-                    &format!(
-                        "{} {}",
-                        tr(language, Msg::SignInExpiresIn),
-                        countdown(expires_at.saturating_duration_since(now))
-                    ),
+                let expires = format!(
+                    "{} {}",
+                    tr(language, Msg::SignInExpiresIn),
+                    countdown(expires_at.saturating_duration_since(now))
                 );
-                info(
-                    &mut lines,
-                    tr(
-                        language,
-                        if *reconnecting {
-                            Msg::SignInReconnecting
-                        } else {
-                            Msg::SignInWaiting
-                        },
-                    ),
+                let waiting = tr(
+                    language,
+                    if *reconnecting {
+                        Msg::SignInReconnectingShort
+                    } else {
+                        Msg::SignInWaiting
+                    },
                 );
+                lines.push(SignInLine::new(
+                    SignInLineKind::Quiet,
+                    format!("{expires}. {waiting}"),
+                ));
                 // Always one line, so the rows stay put when a note appears.
                 lines.push(match note {
                     Some(note) => SignInLine::new(
@@ -950,8 +950,15 @@ mod tests {
         let text = line_text(&model, t0);
         assert!(text.contains(&"helloorbit.app/rust-preview/pqc/account".to_string()));
         assert!(text.contains(&"Only enter this code if you started this sign-in.".to_string()));
-        assert!(text.contains(&"Code expires in 9:42".to_string()));
-        assert!(text.contains(&"Waiting for approval...".to_string()));
+        assert!(text.contains(&"Code expires in 9:42. Waiting for approval...".to_string()));
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.kind == SignInLineKind::Quiet)
+                .count(),
+            1,
+            "the countdown and approval state share one quiet line"
+        );
         assert!(
             text.iter().all(|line| !line.contains("user_code=")),
             "the complete address is never drawn"
@@ -1443,16 +1450,21 @@ mod tests {
         assert!(!model.on_connection("OTHR-CODE", false), "an old flow");
         assert!(!model.on_connection("ABCD-EFGH", true), "no change");
         assert!(model.on_connection("ABCD-EFGH", false));
-        assert!(
-            line_text(&model, t0).contains(&"Cannot reach HelloOrbit. Still trying".to_string())
-        );
-        assert!(
-            line_text(&model, t0).contains(&"Code expires in 9:42".to_string()),
-            "the code and the countdown stay"
+        assert!(line_text(&model, t0)
+            .contains(&"Code expires in 9:42. Still trying to connect".to_string()));
+        let lines = model.lines(t0, ENGLISH);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.kind == SignInLineKind::Quiet)
+                .count(),
+            1,
+            "the code and the countdown stay on one quiet line"
         );
         assert_eq!(model.rows()[0], SignInRow::Open, "the rows stay");
         assert!(model.on_connection("ABCD-EFGH", true));
-        assert!(line_text(&model, t0).contains(&"Waiting for approval...".to_string()));
+        assert!(line_text(&model, t0)
+            .contains(&"Code expires in 9:42. Waiting for approval...".to_string()));
         let mut requesting = SignInModel::requesting("h", t0);
         assert!(!requesting.on_connection("ABCD-EFGH", false));
     }

@@ -105,6 +105,11 @@ fn placements(lines: &[SignInLine], height: f32) -> Vec<Rect> {
                 y += INFO_H;
                 rect
             }
+            SignInLineKind::Quiet => {
+                let rect = Rect::new(PAD, y, LOGICAL_WIDTH - PAD * 2.0, INFO_H);
+                y += INFO_H;
+                rect
+            }
             SignInLineKind::Code => {
                 let rect = Rect::new(PAD, y, LOGICAL_WIDTH - PAD * 2.0, CODE_H);
                 y += CODE_H;
@@ -136,7 +141,7 @@ fn target_kind(lines: &[SignInLine], index: usize, row: SignInRow) -> TargetKind
     let first_row = lines
         .iter()
         .position(|line| matches!(line.kind, SignInLineKind::Row(_)));
-    if first_row == Some(index) {
+    if first_row == Some(index) && !matches!(row, SignInRow::Cancel | SignInRow::NotNow) {
         TargetKind::Primary
     } else if row == SignInRow::Cancel || row == SignInRow::NotNow {
         TargetKind::Quiet
@@ -206,6 +211,11 @@ pub fn paint_sign_in(
             }
             SignInLineKind::Info => {
                 let style = TextStyle::new(16.0, canvas.theme.text);
+                let text = canvas.fit_text(fonts, &line.text, style, rect.w);
+                canvas.text(fonts, &text, rect.x, rect.y + 1.0, style);
+            }
+            SignInLineKind::Quiet => {
+                let style = TextStyle::new(14.0, canvas.theme.muted);
                 let text = canvas.fit_text(fonts, &line.text, style, rect.w);
                 canvas.text(fonts, &text, rect.x, rect.y + 1.0, style);
             }
@@ -306,13 +316,18 @@ mod tests {
         layout_sign_in(&lines, logical_height(model.max_lines()))
     }
 
+    fn expected_primary(name: &str) -> usize {
+        usize::from(name != "requesting")
+    }
+
     #[test]
-    fn every_state_has_one_primary_and_a_target_for_every_row() {
+    fn every_state_has_the_right_primary_count_and_a_target_for_every_row() {
         let now = Instant::now();
         for (name, model) in every_state(now) {
             let lines = model.lines(now, Language::English);
             let layout = layout_for(&model, now);
-            assert_eq!(layout.primary_count(), 1, "{name}");
+            let expected_primary = expected_primary(name);
+            assert_eq!(layout.primary_count(), expected_primary, "{name}");
             for (index, line) in lines.iter().enumerate() {
                 if !matches!(line.kind, SignInLineKind::Row(_)) {
                     continue;
@@ -354,6 +369,35 @@ mod tests {
             assert_eq!(layout.target_for_line(index).unwrap().kind, kind);
         }
         assert_eq!(layout.primary_count(), 1);
+    }
+
+    #[test]
+    fn expiry_and_waiting_share_one_quiet_line_and_requesting_cancel_is_quiet() {
+        let now = Instant::now();
+        let lines = waiting(now).lines(now, Language::English);
+        let quiet: Vec<_> = lines
+            .iter()
+            .filter(|line| line.kind == SignInLineKind::Quiet)
+            .collect();
+        assert_eq!(quiet.len(), 1);
+        assert!(quiet[0].text.starts_with("Code expires in 9:42."));
+        assert!(quiet[0].text.contains("Waiting for approval"));
+        assert!(!lines.iter().any(|line| line.kind == SignInLineKind::Info
+            && (line.text.starts_with("Code expires in")
+                || line.text.starts_with("Waiting for approval"))));
+
+        let requesting = SignInModel::requesting("helloorbit.app", now);
+        let lines = requesting.lines(now, Language::English);
+        let layout = layout_for(&requesting, now);
+        let cancel = lines
+            .iter()
+            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Cancel))
+            .unwrap();
+        assert_eq!(
+            layout.target_for_line(cancel).unwrap().kind,
+            TargetKind::Quiet
+        );
+        assert_eq!(layout.primary_count(), 0);
     }
 
     #[test]
@@ -401,7 +445,7 @@ mod tests {
                     let mut pixels = vec![0; (width * height) as usize];
                     let layout =
                         paint_sign_in(&mut pixels, width, height, scale, theme, &fonts, &lines);
-                    assert_eq!(layout.primary_count(), 1, "{name}");
+                    assert_eq!(layout.primary_count(), expected_primary(name), "{name}");
                     assert!(pixels.contains(&theme.background), "{name}");
                     assert!(pixels.contains(&theme.text), "{name}");
                     assert!(layout.targets.iter().all(|target| {
@@ -507,7 +551,7 @@ mod tests {
                 model.lines(now, Language::English)[0].kind,
                 SignInLineKind::Title
             ) {
-                assert_eq!(layout.primary_count(), 1, "{name}");
+                assert_eq!(layout.primary_count(), expected_primary(name), "{name}");
             }
         }
         assert_eq!(
