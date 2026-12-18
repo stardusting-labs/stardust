@@ -242,6 +242,7 @@ pub fn logical_height_with_fonts(lines: &[Line], fonts: &Fonts) -> f32 {
 
 /// Build the layout from the same model lines that supply the actions. The
 /// line index in each target is what `SettingsModel::click` expects.
+#[cfg(test)]
 pub fn layout_settings(
     lines: &[Line],
     width: f32,
@@ -405,6 +406,7 @@ pub fn physical_size_for(scale: f32, logical_height: f32) -> (u32, u32) {
     )
 }
 
+#[cfg(test)]
 pub fn physical_size(scale: f32) -> (u32, u32) {
     physical_size_for(scale, LOGICAL_HEIGHT)
 }
