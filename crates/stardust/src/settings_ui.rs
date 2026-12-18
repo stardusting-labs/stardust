@@ -785,6 +785,7 @@ fn paint_switch_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_main(
     canvas: &mut Canvas<'_>,
     fonts: &Fonts,
@@ -893,6 +894,7 @@ fn paint_main(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_panel(
     canvas: &mut Canvas<'_>,
     fonts: &Fonts,
@@ -1101,8 +1103,9 @@ fn paint_consent(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn paint_settings(
+fn paint_settings(
     pixels: &mut [u32],
     width: u32,
     height: u32,
