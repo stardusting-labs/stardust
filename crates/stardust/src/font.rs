@@ -105,9 +105,10 @@ impl Painter {
         }
     }
 
-    /// [`Painter::draw`] with lowercase letters and URL marks as well, so an
-    /// address can be read and typed. Only the sign-in window uses this; the
-    /// other windows keep the letters they have always drawn.
+    /// [`Painter::draw`] with lowercase letters and URL marks as well.
+    /// Kept for the regression tests of the old bitmap sign-in drawing; the
+    /// product windows now use anti-aliased vector text.
+    #[cfg(test)]
     pub fn draw_extended(
         &self,
         buffer: &mut [u32],
@@ -287,6 +288,7 @@ fn glyph(ch: char) -> [u8; 7] {
 ///
 /// Eight rows, so `g`, `j`, `p`, `q`, and `y` hang below the line. Otherwise
 /// `g` reads as `9`, which matters in an address someone may type by hand.
+#[cfg(test)]
 fn extended_glyph(ch: char) -> [u8; 8] {
     match ch {
         'g' => [
@@ -312,6 +314,7 @@ fn extended_glyph(ch: char) -> [u8; 8] {
 }
 
 /// The letters that sit on the line.
+#[cfg(test)]
 fn upright_glyph(ch: char) -> [u8; 7] {
     match ch {
         'a' => [

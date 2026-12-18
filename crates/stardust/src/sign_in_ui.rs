@@ -58,6 +58,7 @@ impl SignInLayout {
             .map(|target| target.line)
     }
 
+    #[cfg(test)]
     pub fn primary_count(&self) -> usize {
         self.targets
             .iter()
