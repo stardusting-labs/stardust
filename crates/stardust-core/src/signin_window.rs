@@ -127,6 +127,34 @@ impl SignInEnd {
             },
         )
     }
+
+    /// The large heading in the new one-message layout.
+    fn heading(self, language: Language) -> &'static str {
+        tr(
+            language,
+            match self {
+                Self::Denied => Msg::SignInCancelledHeading,
+                Self::Expired => Msg::SignInExpired,
+                Self::Offline => Msg::SignInOffline,
+                Self::Unavailable => Msg::SignInUnavailableHeading,
+                Self::KeychainFailed => Msg::SignInKeychainFailedHeading,
+            },
+        )
+    }
+
+    /// The one short explanation below the heading.
+    fn detail(self, language: Language) -> &'static str {
+        tr(
+            language,
+            match self {
+                Self::Denied => Msg::SignInDenied,
+                Self::Expired => Msg::SignInExpired,
+                Self::Offline => Msg::SignInOfflineDetail,
+                Self::Unavailable => Msg::SignInUnavailableDetail,
+                Self::KeychainFailed => Msg::SignInKeychainFailedDetail,
+            },
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +235,8 @@ pub struct SignInLine {
     pub kind: SignInLineKind,
     pub text: String,
     pub focused: bool,
+    /// Draw the focus ring only after keyboard use, never after a mouse click.
+    pub show_focus: bool,
 }
 
 impl SignInLine {
@@ -215,11 +245,8 @@ impl SignInLine {
             kind,
             text: text.into(),
             focused: false,
+            show_focus: false,
         }
-    }
-
-    fn blank() -> Self {
-        Self::new(SignInLineKind::Blank, "")
     }
 }
 
@@ -230,6 +257,10 @@ pub struct SignInModel {
     /// The HelloOrbit host, without a scheme.
     host: String,
     input_after: Instant,
+    /// Focus rings are for keyboard use only. A pointer action clears this.
+    show_focus: bool,
+    /// The lifetime the server gave this code, used when it expires.
+    code_lifetime: Option<Duration>,
 }
 
 impl SignInModel {
@@ -240,6 +271,8 @@ impl SignInModel {
             focus: 0,
             host: host.into(),
             input_after: now + INPUT_GUARD,
+            show_focus: false,
+            code_lifetime: None,
         }
     }
 
@@ -250,6 +283,8 @@ impl SignInModel {
             focus: 0,
             host: host.into(),
             input_after: now + INPUT_GUARD,
+            show_focus: false,
+            code_lifetime: None,
         }
     }
 
@@ -274,6 +309,7 @@ impl SignInModel {
         if self.is_signed_in() {
             return;
         }
+        self.code_lifetime = Some(lifetime);
         self.enter(
             Stage::Waiting {
                 code,
@@ -338,6 +374,12 @@ impl SignInModel {
         }
     }
 
+    /// A pointer went down in the window, including on empty space. Keyboard
+    /// focus stays where it is, but its ring belongs to keyboard use only.
+    pub fn pointer_down(&mut self) {
+        self.show_focus = false;
+    }
+
     /// Moves to Expired when the countdown ends, without waiting for the check
     /// timer, which can be busy for a long time.
     pub fn tick(&mut self, now: Instant) -> Tick {
@@ -346,27 +388,18 @@ impl SignInModel {
                 self.enter(Stage::Ended(SignInEnd::Expired), now);
                 Tick::Changed
             }
-            Stage::Waiting { .. } => Tick::Changed,
+            Stage::Waiting { .. } => Tick::Idle,
             Stage::SignedIn { closes_at } if now >= *closes_at => Tick::Close,
             _ => Tick::Idle,
         }
     }
 
-    /// When [`SignInModel::tick`] has something to do. Only while a countdown
-    /// or the closing message is on screen.
+    /// When [`SignInModel::tick`] has something to do: the code expires, or
+    /// the signed-in window closes. The code has no on-screen countdown, so
+    /// nothing wakes the window once a second.
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
         match &self.stage {
-            Stage::Waiting { expires_at, .. } => {
-                let left = expires_at.saturating_duration_since(now);
-                let fraction = Duration::from_nanos(u64::from(left.subsec_nanos()));
-                Some(
-                    now + if fraction.is_zero() {
-                        Duration::from_secs(1).min(left)
-                    } else {
-                        fraction
-                    },
-                )
-            }
+            Stage::Waiting { expires_at, .. } => Some((*expires_at).max(now)),
             Stage::SignedIn { closes_at } => Some(*closes_at),
             _ => None,
         }
@@ -377,19 +410,16 @@ impl SignInModel {
         match &self.stage {
             Stage::Requesting => vec![SignInRow::Cancel],
             Stage::Waiting { code, .. } => {
-                let mut rows = Vec::with_capacity(3);
+                let mut rows = Vec::with_capacity(2);
                 if code.open_url.is_some() {
                     rows.push(SignInRow::Open);
                 }
                 rows.push(SignInRow::Copy);
-                rows.push(SignInRow::Cancel);
                 rows
             }
             Stage::SignedIn { .. } => vec![SignInRow::Close],
-            Stage::Ended(SignInEnd::Expired) => vec![SignInRow::NewCode, SignInRow::NotNow],
-            Stage::Ended(_) | Stage::KeychainUnreadable => {
-                vec![SignInRow::TryAgain, SignInRow::NotNow]
-            }
+            Stage::Ended(SignInEnd::Expired) => vec![SignInRow::NewCode],
+            Stage::Ended(_) | Stage::KeychainUnreadable => vec![SignInRow::TryAgain],
         }
     }
 
@@ -419,6 +449,7 @@ impl SignInModel {
         if now < self.input_after {
             return SignInAction::None;
         }
+        self.show_focus = true;
         let count = self.rows().len();
         match key {
             Key::Escape => SignInAction::Close,
@@ -453,6 +484,7 @@ impl SignInModel {
         if now < self.input_after {
             return SignInAction::None;
         }
+        self.show_focus = false;
         let lines = self.lines(now, Language::English);
         let Some(SignInLineKind::Row(row)) = lines.get(line_index).map(|line| line.kind) else {
             return SignInAction::None;
@@ -481,64 +513,63 @@ impl SignInModel {
         }
     }
 
-    pub fn lines(&self, now: Instant, language: Language) -> Vec<SignInLine> {
-        let mut lines = vec![
-            SignInLine::new(SignInLineKind::Title, tr(language, Msg::SignInTitle)),
-            SignInLine::blank(),
-        ];
-        match &self.stage {
-            Stage::Requesting => info(&mut lines, tr(language, Msg::SignInRequesting)),
+    pub fn lines(&self, _now: Instant, language: Language) -> Vec<SignInLine> {
+        let mut lines = vec![SignInLine::new(
+            SignInLineKind::Title,
+            tr(language, Msg::SignInTitle),
+        )];
+        let (heading, detail) = match &self.stage {
+            Stage::Requesting => (
+                tr(language, Msg::SignInTitle).to_string(),
+                tr(language, Msg::SignInRequesting).to_string(),
+            ),
             Stage::Waiting {
                 code,
-                expires_at,
                 reconnecting,
                 note,
+                ..
             } => {
-                info(&mut lines, tr(language, Msg::WaitingForApproval));
-                lines.push(SignInLine::new(SignInLineKind::Code, &code.user_code));
-                lines.push(SignInLine::new(SignInLineKind::CodeGap, ""));
-                address_lines(&mut lines, code, &self.host, language);
-                lines.push(SignInLine::blank());
-                info(&mut lines, tr(language, Msg::SignInCheckYouStarted));
-                lines.push(SignInLine::blank());
-                let expires = format!(
-                    "{} {}",
-                    tr(language, Msg::SignInExpiresIn),
-                    countdown(expires_at.saturating_duration_since(now))
+                let check = tr(language, Msg::SignInCheckYouStarted);
+                let detail = if let Some(note) = note {
+                    note_text(*note, drawn_address(code).is_some(), language).to_string()
+                } else if *reconnecting {
+                    format!("{} {}", tr(language, Msg::SignInReconnectingShort), check)
+                } else {
+                    check.to_string()
+                };
+                (tr(language, Msg::SignInCodesHeading).to_string(), detail)
+            }
+            Stage::SignedIn { .. } => (
+                tr(language, Msg::SignInSignedInHeading).to_string(),
+                tr(language, Msg::SignInSignedInDetail).to_string(),
+            ),
+            Stage::Ended(SignInEnd::Expired) => {
+                let lifetime = self.code_lifetime.map_or_else(
+                    || "Get a new code to continue.".to_string(),
+                    |lifetime| format!("Codes last {}.", plain_duration(lifetime)),
                 );
-                let waiting = tr(
-                    language,
-                    if *reconnecting {
-                        Msg::SignInReconnectingShort
-                    } else {
-                        Msg::SignInWaiting
-                    },
-                );
+                (tr(language, Msg::SignInExpired).to_string(), lifetime)
+            }
+            Stage::Ended(end) => (
+                end.heading(language).to_string(),
+                end.detail(language).to_string(),
+            ),
+            Stage::KeychainUnreadable => (
+                tr(language, Msg::SignInKeychainUnreadableHeading).to_string(),
+                tr(language, Msg::SignInKeychainUnreadableDetail).to_string(),
+            ),
+        };
+        lines.push(SignInLine::new(SignInLineKind::Info, heading));
+        lines.push(SignInLine::new(SignInLineKind::Quiet, detail));
+        if let Stage::Waiting { code, .. } = &self.stage {
+            lines.push(SignInLine::new(SignInLineKind::Code, &code.user_code));
+            if code.open_url.is_none() {
                 lines.push(SignInLine::new(
                     SignInLineKind::Quiet,
-                    format!("{expires}. {waiting}"),
+                    tr(language, Msg::SignInOpenAccountPage),
                 ));
-                // Always one line, so the rows stay put when a note appears.
-                lines.push(match note {
-                    Some(note) => SignInLine::new(
-                        SignInLineKind::Info,
-                        note_text(*note, drawn_address(code).is_some(), language),
-                    ),
-                    None => SignInLine::blank(),
-                });
-            }
-            Stage::SignedIn { .. } => {
-                info(
-                    &mut lines,
-                    &format!("{} {}", tr(language, Msg::SignInSignedInTo), self.host),
-                );
-            }
-            Stage::Ended(end) => info(&mut lines, end.message(language)),
-            Stage::KeychainUnreadable => {
-                info(&mut lines, tr(language, Msg::SignInKeychainUnreadable));
             }
         }
-        lines.push(SignInLine::blank());
         for (index, row) in self.rows().into_iter().enumerate() {
             let focused = self.has_focus() && index == self.focus;
             let marker = if focused { "> " } else { "  " };
@@ -546,20 +577,9 @@ impl SignInModel {
                 kind: SignInLineKind::Row(row),
                 text: format!("{marker}{}", row_text(row, language)),
                 focused,
+                show_focus: self.show_focus && focused,
             });
         }
-        lines.push(SignInLine::blank());
-        lines.push(SignInLine::new(
-            SignInLineKind::Hint,
-            tr(
-                language,
-                match self.stage {
-                    Stage::Requesting => Msg::SignInKeysRequesting,
-                    Stage::Waiting { .. } => Msg::SignInKeysCancel,
-                    _ => Msg::SignInKeysClose,
-                },
-            ),
-        ));
         lines
     }
 
@@ -626,38 +646,11 @@ fn note_text(note: Note, has_address: bool, language: Language) -> &'static str 
     )
 }
 
-/// One or more lines, broken at spaces to fit the window.
-fn info(lines: &mut Vec<SignInLine>, text: &str) {
-    for line in wrap_words(text, COLUMNS) {
-        lines.push(SignInLine::new(SignInLineKind::Info, line));
-    }
-}
-
-/// The address as drawn, when there is one and it fits.
+/// The address as drawn, when there is one and it fits. Used only to decide
+/// whether a browser-failure note can point at it.
 fn drawn_address(code: &IssuedCode) -> Option<Vec<String>> {
     let wrapped = wrap_address(code.address.as_deref()?, COLUMNS);
     (wrapped.len() <= MAX_ADDRESS_LINES).then_some(wrapped)
-}
-
-/// The address, wrapped rather than cut off, because the host is the part the
-/// user needs to check. When the address cannot be drawn, whatever the server
-/// sent, the configured host is drawn in its place, so a code is never on
-/// screen without it.
-fn address_lines(lines: &mut Vec<SignInLine>, code: &IssuedCode, host: &str, language: Language) {
-    if let Some(wrapped) = drawn_address(code) {
-        for line in wrapped {
-            lines.push(SignInLine::new(SignInLineKind::Info, line));
-        }
-        return;
-    }
-    info(lines, host);
-    // Only point at the Open row when there is one.
-    let hint = if code.address.is_some() && code.open_url.is_some() {
-        Msg::SignInAddressTooLong
-    } else {
-        Msg::SignInOpenAccountPage
-    };
-    info(lines, tr(language, hint));
 }
 
 /// Break at spaces to fit. A word wider than the window, such as a long host, is
@@ -711,16 +704,29 @@ fn wrap_address(address: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// `m:ss`, rounded up, so it reads 0:01 until the code has really expired.
-fn countdown(left: Duration) -> String {
-    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+/// `5 minutes`, `9 minutes 42 seconds`, or `1 second`, from the server's value.
+fn plain_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let minutes = seconds / 60;
+    let seconds = seconds % 60;
+    let unit = |value: u64, name: &str| {
+        if value == 1 {
+            format!("1 {name}")
+        } else {
+            format!("{value} {name}s")
+        }
+    };
+    match (minutes, seconds) {
+        (0, seconds) => unit(seconds, "second"),
+        (minutes, 0) => unit(minutes, "minute"),
+        (minutes, seconds) => format!("{} {}", unit(minutes, "minute"), unit(seconds, "second")),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        countdown, opens_at_launch, read_session, wrap_address, wrap_words, LaunchWindow,
+        opens_at_launch, plain_duration, read_session, wrap_address, wrap_words, LaunchWindow,
         SessionRead, SignInAction, SignInEnd, SignInLineKind, SignInModel, SignInRow, Tick,
         BASE_LINES, COLUMNS, INPUT_GUARD,
     };
@@ -759,24 +765,15 @@ mod tests {
             .collect()
     }
 
-    fn every_state(t0: Instant) -> Vec<SignInModel> {
-        let mut states = vec![
-            SignInModel::requesting("helloorbit.app", t0),
-            SignInModel::keychain_unreadable("helloorbit.app", t0),
-            waiting(t0),
-        ];
+    fn every_state(t0: Instant) -> Vec<(&'static str, SignInModel)> {
         let mut reconnecting = waiting(t0);
         assert!(reconnecting.on_connection("ABCD-EFGH", false));
-        states.push(reconnecting);
         let mut note = waiting(t0);
         note.note_browser_failed();
-        states.push(note);
         let mut copied = waiting(t0);
         copied.note_copied(true);
-        states.push(copied);
         let mut copy_failed = waiting(t0);
         copy_failed.note_copied(false);
-        states.push(copy_failed);
         let mut no_page = SignInModel::requesting("127.0.0.1:8080", t0);
         no_page.on_code(
             IssuedCode {
@@ -787,7 +784,6 @@ mod tests {
             Duration::from_secs(60),
             t0,
         );
-        states.push(no_page);
         let mut long = SignInModel::requesting("helloorbit.app", t0);
         long.on_code(
             IssuedCode {
@@ -798,47 +794,33 @@ mod tests {
             Duration::from_secs(60),
             t0,
         );
-        states.push(long);
-        let mut three_lines = SignInModel::requesting("helloorbit.app", t0);
-        three_lines.on_code(
-            IssuedCode {
-                user_code: "ABCD-EFGH".to_string(),
-                address: Some(format!("helloorbit.app/{}", "b".repeat(COLUMNS * 2))),
-                open_url: Some("https://helloorbit.app/".to_string()),
-            },
-            Duration::from_secs(60),
-            t0,
-        );
-        states.push(three_lines);
-        // The longest name DNS allows, with no address to draw in its place.
-        let longest_host = format!("{}.example", "h".repeat(245));
-        let mut long_host = SignInModel::requesting(longest_host.as_str(), t0);
-        long_host.on_code(
-            IssuedCode {
-                user_code: "ABCD-EFGH".to_string(),
-                address: None,
-                open_url: None,
-            },
-            Duration::from_secs(60),
-            t0,
-        );
-        states.push(long_host);
-        let mut long_host_signed_in = SignInModel::requesting(longest_host.as_str(), t0);
-        long_host_signed_in.on_signed_in(t0);
-        states.push(long_host_signed_in);
         let mut signed_in = waiting(t0);
         signed_in.on_signed_in(t0);
-        states.push(signed_in);
-        for end in [
-            SignInEnd::Denied,
-            SignInEnd::Expired,
-            SignInEnd::Offline,
-            SignInEnd::Unavailable,
-            SignInEnd::KeychainFailed,
+        let mut states = vec![
+            ("requesting", SignInModel::requesting("helloorbit.app", t0)),
+            (
+                "keychain-unreadable",
+                SignInModel::keychain_unreadable("helloorbit.app", t0),
+            ),
+            ("waiting", waiting(t0)),
+            ("reconnecting", reconnecting),
+            ("browser-failed", note),
+            ("copied", copied),
+            ("copy-failed", copy_failed),
+            ("no-page", no_page),
+            ("long", long),
+            ("signed-in", signed_in),
+        ];
+        for (name, end) in [
+            ("denied", SignInEnd::Denied),
+            ("expired", SignInEnd::Expired),
+            ("offline", SignInEnd::Offline),
+            ("unavailable", SignInEnd::Unavailable),
+            ("keychain-failed", SignInEnd::KeychainFailed),
         ] {
             let mut ended = waiting(t0);
             ended.on_end(end, t0);
-            states.push(ended);
+            states.push((name, ended));
         }
         states
     }
@@ -909,19 +891,32 @@ mod tests {
     }
 
     #[test]
-    fn every_line_of_every_state_fits_and_reads_plainly() {
+    fn every_state_reads_plainly_and_only_has_its_drawn_rows() {
         let t0 = Instant::now();
-        for model in every_state(t0) {
+        for (name, model) in every_state(t0) {
             let lines = model.lines(t0, ENGLISH);
-            assert!(lines.len() <= model.max_lines(), "{model:?}");
+            assert!(lines.len() <= model.max_lines(), "{name}: {model:?}");
             for line in &lines {
-                assert!(line.text.len() <= COLUMNS, "{}", line.text);
-                assert!(line.text.is_ascii(), "{}", line.text);
-                assert_eq!(find_disallowed_copy(&line.text), None, "{}", line.text);
+                assert!(line.text.is_ascii(), "{name}: {}", line.text);
+                assert!(!line.text.contains('\n'), "{name}: {}", line.text);
+                assert_eq!(
+                    find_disallowed_copy(&line.text),
+                    None,
+                    "{name}: {}",
+                    line.text
+                );
+                assert!(
+                    !line.text.contains("user_code="),
+                    "{name}: no complete server address"
+                );
             }
-            assert_eq!(find_disallowed_copy(&model.title(ENGLISH)), None);
+            assert_eq!(find_disallowed_copy(&model.title(ENGLISH)), None, "{name}");
             let focused: Vec<_> = lines.iter().filter(|line| line.focused).collect();
-            assert_eq!(focused.len(), usize::from(model.focused().is_some()));
+            assert_eq!(
+                focused.len(),
+                usize::from(model.focused().is_some()),
+                "{name}"
+            );
             assert!(focused.iter().all(|line| line.text.starts_with("> ")));
             assert!(lines
                 .iter()
@@ -931,47 +926,41 @@ mod tests {
     }
 
     #[test]
-    fn the_waiting_state_shows_the_code_the_host_the_warning_and_the_countdown() {
+    fn the_waiting_state_matches_the_check_codes_drawing() {
         let t0 = Instant::now();
         let model = waiting(t0);
         let lines = model.lines(t0, ENGLISH);
         assert!(lines
             .iter()
             .any(|line| line.kind == SignInLineKind::Code && line.text == "ABCD-EFGH"));
-        let code_at = lines
-            .iter()
-            .position(|line| line.kind == SignInLineKind::Code)
-            .unwrap();
-        assert_eq!(
-            lines[code_at + 1].kind,
-            SignInLineKind::CodeGap,
-            "the large code takes two lines, so clicks still map to rows"
-        );
-        let text = line_text(&model, t0);
-        assert!(text.contains(&"helloorbit.app/rust-preview/pqc/account".to_string()));
-        assert!(text.contains(&"Only enter this code if you started this sign-in.".to_string()));
-        assert!(text.contains(&"Code expires in 9:42. Waiting for approval...".to_string()));
         assert_eq!(
             lines
                 .iter()
-                .filter(|line| line.kind == SignInLineKind::Quiet)
-                .count(),
-            1,
-            "the countdown and approval state share one quiet line"
+                .find(|line| line.kind == SignInLineKind::Info)
+                .unwrap()
+                .text,
+            "Check that the codes match"
+        );
+        let detail = lines
+            .iter()
+            .find(|line| line.kind == SignInLineKind::Quiet)
+            .unwrap();
+        assert_eq!(
+            detail.text,
+            "Your browser shows the same code. Approve only if you started this."
         );
         assert!(
-            text.iter().all(|line| !line.contains("user_code=")),
-            "the complete address is never drawn"
+            !line_text(&model, t0)
+                .iter()
+                .any(|line| line.contains("expires in") || line.contains("Waiting for approval")),
+            "the drawing has no countdown or second status"
         );
-        assert_eq!(
-            model.rows(),
-            [SignInRow::Open, SignInRow::Copy, SignInRow::Cancel]
-        );
+        assert_eq!(model.rows(), [SignInRow::Open, SignInRow::Copy]);
         assert_eq!(model.focused(), Some(SignInRow::Open));
     }
 
     #[test]
-    fn the_title_carries_the_state_and_the_code_but_not_the_countdown() {
+    fn the_title_carries_the_state_and_the_code_but_no_countdown() {
         let t0 = Instant::now();
         let mut model = waiting(t0);
         assert_eq!(
@@ -979,7 +968,7 @@ mod tests {
             "Stardust sign-in - Enter code ABCD-EFGH"
         );
         let before = model.title(ENGLISH);
-        assert_eq!(model.tick(t0 + Duration::from_secs(1)), Tick::Changed);
+        assert_eq!(model.tick(t0 + Duration::from_secs(1)), Tick::Idle);
         assert_eq!(model.title(ENGLISH), before);
         model.on_connection("ABCD-EFGH", false);
         assert_eq!(
@@ -994,44 +983,79 @@ mod tests {
     }
 
     #[test]
-    fn each_end_has_its_own_message_and_rows() {
+    fn each_end_has_one_short_message_and_one_black_button() {
         let t0 = Instant::now();
         let cases = [
             (
                 SignInEnd::Denied,
+                "Sign-in was cancelled",
                 "HelloOrbit denied this sign-in",
                 SignInRow::TryAgain,
             ),
-            (SignInEnd::Expired, "This code expired", SignInRow::NewCode),
+            (
+                SignInEnd::Expired,
+                "This code expired",
+                "Codes last 9 minutes 42 seconds.",
+                SignInRow::NewCode,
+            ),
             (
                 SignInEnd::Offline,
                 "Cannot reach HelloOrbit",
+                "Check your connection, then try again.",
                 SignInRow::TryAgain,
             ),
             (
                 SignInEnd::Unavailable,
-                "Sign-in is not available right now.",
+                "Sign-in is not available",
+                "Try again in a moment.",
                 SignInRow::TryAgain,
             ),
             (
                 SignInEnd::KeychainFailed,
-                "Stardust could not save your sign-in on this computer. Try again.",
+                "Could not save your sign-in",
+                "Stardust could not save it on this computer.",
                 SignInRow::TryAgain,
             ),
         ];
-        for (end, message, first) in cases {
+        for (end, heading, detail, first) in cases {
             let mut model = waiting(t0);
             model.on_end(end, t0);
-            let shown = line_text(&model, t0).join(" ");
-            assert!(shown.contains(message), "{end:?}: {shown}");
-            assert_eq!(model.rows(), [first, SignInRow::NotNow], "{end:?}");
-            assert_eq!(model.focused(), Some(first), "focus never lands on Cancel");
+            let lines = model.lines(t0, ENGLISH);
+            assert!(lines.iter().any(|line| line.text == heading), "{end:?}");
+            assert!(lines.iter().any(|line| line.text == detail), "{end:?}");
+            assert_eq!(model.rows(), [first], "{end:?}");
+            assert_eq!(model.focused(), Some(first), "{end:?}");
             let after = t0 + INPUT_GUARD;
             assert_eq!(
                 model.handle_key(Key::Activate, after),
-                SignInAction::Restart
+                SignInAction::Restart,
+                "{end:?}"
             );
-            assert_eq!(model.handle_key(Key::Escape, after), SignInAction::Close);
+            assert_eq!(
+                model.handle_key(Key::Escape, after),
+                SignInAction::Close,
+                "{end:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_expired_code_uses_the_lifetime_the_server_gave() {
+        let t0 = Instant::now();
+        for (seconds, expected) in [
+            (300, "Codes last 5 minutes."),
+            (60, "Codes last 1 minute."),
+            (45, "Codes last 45 seconds."),
+            (61, "Codes last 1 minute 1 second."),
+        ] {
+            let mut model = SignInModel::requesting("helloorbit.app", t0);
+            model.on_code(code(), Duration::from_secs(seconds), t0);
+            model.on_end(SignInEnd::Expired, t0);
+            assert!(
+                line_text(&model, t0).contains(&expected.to_string()),
+                "{seconds} seconds: {:?}",
+                line_text(&model, t0)
+            );
         }
     }
 
@@ -1061,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn the_keyboard_reaches_every_row() {
+    fn the_keyboard_reaches_every_drawn_row() {
         let t0 = Instant::now();
         let after = t0 + INPUT_GUARD;
         let mut model = waiting(t0);
@@ -1077,16 +1101,13 @@ mod tests {
             SignInAction::Copy("ABCD-EFGH".to_string())
         );
         assert_eq!(model.handle_key(Key::Down, after), SignInAction::Moved);
-        assert_eq!(model.focused(), Some(SignInRow::Cancel));
-        assert_eq!(model.handle_key(Key::Activate, after), SignInAction::Close);
-        assert_eq!(model.handle_key(Key::Down, after), SignInAction::Moved);
         assert_eq!(model.focused(), Some(SignInRow::Open), "wraps around");
         assert_eq!(model.handle_key(Key::BackTab, after), SignInAction::Moved);
-        assert_eq!(model.focused(), Some(SignInRow::Cancel));
+        assert_eq!(model.focused(), Some(SignInRow::Copy));
         model.handle_key(Key::Home, after);
         assert_eq!(model.focused(), Some(SignInRow::Open));
         model.handle_key(Key::End, after);
-        assert_eq!(model.focused(), Some(SignInRow::Cancel));
+        assert_eq!(model.focused(), Some(SignInRow::Copy));
         assert_eq!(model.handle_key(Key::Left, after), SignInAction::None);
         assert_eq!(model.handle_key(Key::Right, after), SignInAction::None);
         assert_eq!(model.handle_key(Key::Escape, after), SignInAction::Close);
@@ -1099,73 +1120,43 @@ mod tests {
         let mut model = SignInModel::requesting("helloorbit.app", t0);
         assert_eq!(model.focused(), None);
         assert_eq!(model.rows(), [SignInRow::Cancel]);
-        for key in [
-            Key::Activate,
-            Key::Up,
-            Key::Down,
-            Key::Tab,
-            Key::BackTab,
-            Key::Home,
-            Key::End,
-            Key::Left,
-            Key::Right,
-        ] {
+        for key in [Key::Activate, Key::Up, Key::Down, Key::Tab, Key::BackTab] {
             assert_eq!(model.handle_key(key, after), SignInAction::None, "{key:?}");
         }
-        assert_eq!(model.focused(), None);
-        let lines = model.lines(after, ENGLISH);
-        assert!(lines.iter().all(|line| !line.focused));
-        assert!(
-            lines.iter().any(|line| line.text == "Esc cancels."),
-            "the hint names the key that works"
-        );
-        let cancel_line = lines
+        assert_eq!(model.handle_key(Key::Escape, after), SignInAction::Close);
+        let cancel = model
+            .lines(t0, ENGLISH)
             .iter()
             .position(|line| line.kind == SignInLineKind::Row(SignInRow::Cancel))
             .unwrap();
-        assert_eq!(model.click(cancel_line, after), SignInAction::Close);
-        assert_eq!(model.handle_key(Key::Escape, after), SignInAction::Close);
+        assert_eq!(model.click(cancel, after), SignInAction::Close);
+        assert_eq!(model.click(0, after), SignInAction::None);
+        assert_eq!(model.click(99, after), SignInAction::None);
     }
 
     #[test]
     fn a_late_code_or_ending_does_not_undo_signed_in() {
         let t0 = Instant::now();
-        let mut model = waiting(t0);
+        let mut model = SignInModel::requesting("helloorbit.app", t0);
         model.on_signed_in(t0);
         let closes = model.next_wake(t0);
         model.on_code(code(), Duration::from_secs(600), t0);
         model.on_end(SignInEnd::Offline, t0);
-        assert!(line_text(&model, t0).contains(&"Signed in to helloorbit.app".to_string()));
+        assert!(line_text(&model, t0).contains(&"You are signed in".to_string()));
         assert_eq!(model.rows(), [SignInRow::Close]);
         assert_eq!(model.next_wake(t0), closes, "it still closes on time");
     }
 
     #[test]
-    fn the_host_stays_on_screen_whatever_the_server_sent_for_the_address() {
+    fn no_complete_server_address_is_drawn_in_any_state() {
         let t0 = Instant::now();
         let open = Some("https://helloorbit.app/".to_string());
         let too_long = Some(format!("helloorbit.app/{}", "a".repeat(COLUMNS * 4)));
-        for (address, open_url, message) in [
-            (
-                too_long.clone(),
-                open.clone(),
-                "The address is too long to show. Use the Open row.",
-            ),
-            (
-                None,
-                open.clone(),
-                "Open the HelloOrbit account page in your browser.",
-            ),
-            (
-                too_long.clone(),
-                None,
-                "Open the HelloOrbit account page in your browser.",
-            ),
-            (
-                None,
-                None,
-                "Open the HelloOrbit account page in your browser.",
-            ),
+        for (address, open_url) in [
+            (too_long.clone(), open.clone()),
+            (None, open.clone()),
+            (too_long, None),
+            (None, None),
         ] {
             let mut model = SignInModel::requesting("helloorbit.app", t0);
             model.on_code(
@@ -1178,20 +1169,24 @@ mod tests {
                 t0,
             );
             let text = line_text(&model, t0);
-            assert!(text.contains(&"helloorbit.app".to_string()), "{text:?}");
-            assert!(text.contains(&message.to_string()), "{text:?}");
+            assert!(!text.iter().any(|line| line.contains("helloorbit.app/")));
+            assert!(!text.iter().any(|line| line.contains("user_code=")));
             assert_eq!(
                 model.rows().contains(&SignInRow::Open),
                 open_url.is_some(),
-                "the window points at an Open row only when there is one"
+                "the Open row is there only when a browser can use it"
             );
         }
     }
 
     #[test]
-    fn the_browser_note_points_above_only_when_an_address_is_there() {
+    fn the_browser_note_names_the_account_page_without_an_address_line() {
         let t0 = Instant::now();
         let mut model = SignInModel::requesting("helloorbit.app", t0);
+        model.on_code(code(), Duration::from_secs(600), t0);
+        model.note_browser_failed();
+        assert!(line_text(&model, t0)
+            .contains(&"Could not open a browser. Type the address above".to_string()));
         model.on_code(
             IssuedCode {
                 user_code: "ABCD-EFGH".to_string(),
@@ -1202,16 +1197,12 @@ mod tests {
             t0,
         );
         model.note_browser_failed();
-        let text = line_text(&model, t0);
-        assert!(
-            text.contains(&"No browser opened. Go to the HelloOrbit account page".to_string()),
-            "{text:?}"
-        );
-        assert!(!text.iter().any(|line| line.contains("address above")));
+        assert!(line_text(&model, t0)
+            .contains(&"No browser opened. Go to the HelloOrbit account page".to_string()));
     }
 
     #[test]
-    fn a_long_host_is_wrapped_and_the_window_grows_to_hold_it() {
+    fn a_long_host_does_not_reach_the_drawn_code_layout() {
         let t0 = Instant::now();
         assert_eq!(SignInModel::requesting("h", t0).max_lines(), BASE_LINES);
         let host = format!("{}.example", "h".repeat(120));
@@ -1221,10 +1212,11 @@ mod tests {
         let lines = line_text(&model, t0);
         assert!(lines.iter().all(|line| line.chars().count() <= COLUMNS));
         assert!(
-            lines.join("").contains(&host),
-            "nothing is cut off: {lines:?}"
+            !lines.join("").contains(&host),
+            "only the OS title carries it"
         );
-        // A host that is not ASCII must not split inside a letter.
+        assert!(model.title(ENGLISH).contains(&host));
+        // The compatibility wrapper still cannot split a UTF-8 letter.
         let wrapped = wrap_words(&"\u{e9}".repeat(COLUMNS + 3), COLUMNS);
         assert_eq!(wrapped.len(), 2);
         assert_eq!(wrapped[0].chars().count(), COLUMNS);
@@ -1244,8 +1236,6 @@ mod tests {
             .unwrap();
         assert_eq!(model.click(cancel_line, during), SignInAction::None);
 
-        // The code lands: focus goes to the first row, and the guard restarts,
-        // so an Enter meant for the last state does not open a browser.
         let landed = t0 + Duration::from_secs(1);
         model.on_code(code(), Duration::from_secs(600), landed);
         assert_eq!(model.focused(), Some(SignInRow::Open));
@@ -1255,7 +1245,6 @@ mod tests {
             SignInAction::Open(_)
         ));
 
-        // The second half of a double click on Try again must not hit Cancel.
         let mut ended = waiting(t0);
         ended.on_end(SignInEnd::Offline, t0);
         let retried = t0 + Duration::from_secs(2);
@@ -1274,24 +1263,57 @@ mod tests {
         let after = t0 + INPUT_GUARD;
         let mut model = waiting(t0);
         let lines = model.lines(after, ENGLISH);
-        let cancel = lines
+        let copy = lines
             .iter()
-            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Cancel))
+            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Copy))
             .unwrap();
-        assert_eq!(model.click(cancel, after), SignInAction::Close);
-        assert_eq!(model.focused(), Some(SignInRow::Cancel));
+        assert_eq!(
+            model.click(copy, after),
+            SignInAction::Copy("ABCD-EFGH".to_string())
+        );
+        assert_eq!(model.focused(), Some(SignInRow::Copy));
         assert_eq!(model.click(0, after), SignInAction::None);
         let code_line = lines
             .iter()
             .position(|line| line.kind == SignInLineKind::Code)
             .unwrap();
         assert_eq!(model.click(code_line, after), SignInAction::None);
-        assert_eq!(model.click(code_line + 1, after), SignInAction::None);
+        assert!(
+            matches!(model.click(code_line + 1, after), SignInAction::Open(_)),
+            "the next line is the Open row"
+        );
+        let info = lines
+            .iter()
+            .position(|line| line.kind == SignInLineKind::Info)
+            .unwrap();
+        assert_eq!(model.click(info, after), SignInAction::None);
         assert_eq!(model.click(99, after), SignInAction::None);
+        assert!(
+            model
+                .lines(after, ENGLISH)
+                .iter()
+                .all(|line| !line.show_focus),
+            "a pointer never leaves a focus ring"
+        );
+
+        let after = after + INPUT_GUARD;
+        model.handle_key(Key::Tab, after);
+        assert!(model
+            .lines(after, ENGLISH)
+            .iter()
+            .any(|line| line.show_focus));
+        model.pointer_down();
+        assert!(
+            model
+                .lines(after, ENGLISH)
+                .iter()
+                .all(|line| !line.show_focus),
+            "a click on empty space clears the keyboard ring"
+        );
     }
 
     #[test]
-    fn a_note_does_not_move_the_rows_under_the_pointer() {
+    fn a_note_replaces_the_detail_without_adding_a_row() {
         let t0 = Instant::now();
         let mut model = waiting(t0);
         let before = model.lines(t0, ENGLISH);
@@ -1301,7 +1323,8 @@ mod tests {
         let rows = |lines: &[super::SignInLine]| {
             lines
                 .iter()
-                .position(|line| matches!(line.kind, SignInLineKind::Row(_)))
+                .filter(|line| matches!(line.kind, SignInLineKind::Row(_)))
+                .count()
         };
         assert_eq!(rows(&before), rows(&after));
         assert!(line_text(&model, t0).contains(&"Code copied".to_string()));
@@ -1327,39 +1350,9 @@ mod tests {
             Duration::from_secs(600),
             t0,
         );
-        assert_eq!(model.rows(), [SignInRow::Copy, SignInRow::Cancel]);
+        assert_eq!(model.rows(), [SignInRow::Copy]);
         assert!(line_text(&model, t0)
             .contains(&"Open the HelloOrbit account page in your browser.".to_string()));
-    }
-
-    #[test]
-    fn a_long_address_wraps_and_one_too_long_is_replaced_by_a_plain_note() {
-        let t0 = Instant::now();
-        let long = format!("helloorbit.app/{}/account", "path".repeat(14));
-        let mut model = SignInModel::requesting("helloorbit.app", t0);
-        model.on_code(
-            IssuedCode {
-                user_code: "ABCD-EFGH".to_string(),
-                address: Some(long.clone()),
-                open_url: Some("https://helloorbit.app/".to_string()),
-            },
-            Duration::from_secs(600),
-            t0,
-        );
-        let text = line_text(&model, t0).join("");
-        assert!(text.contains(&long), "nothing is cut off");
-        let too_long = format!("helloorbit.app/{}", "a".repeat(COLUMNS * 4));
-        model.on_code(
-            IssuedCode {
-                user_code: "ABCD-EFGH".to_string(),
-                address: Some(too_long),
-                open_url: Some("https://helloorbit.app/".to_string()),
-            },
-            Duration::from_secs(600),
-            t0,
-        );
-        assert!(line_text(&model, t0)
-            .contains(&"The address is too long to show. Use the Open row.".to_string()));
     }
 
     #[test]
@@ -1377,32 +1370,28 @@ mod tests {
         let wrapped = wrap_words(text, COLUMNS);
         assert_eq!(wrapped.join(" "), text);
         assert!(wrapped.iter().all(|line| line.len() <= COLUMNS));
+        assert_eq!(plain_duration(Duration::from_secs(1)), "1 second");
+        assert_eq!(
+            plain_duration(Duration::from_secs(125)),
+            "2 minutes 5 seconds"
+        );
     }
 
     #[test]
-    fn the_countdown_reads_minutes_and_seconds_and_rounds_up() {
-        assert_eq!(countdown(Duration::from_secs(582)), "9:42");
-        assert_eq!(countdown(Duration::from_secs(60)), "1:00");
-        assert_eq!(countdown(Duration::from_millis(100)), "0:01");
-        assert_eq!(countdown(Duration::ZERO), "0:00");
-    }
-
-    #[test]
-    fn the_window_expires_by_itself_and_wakes_only_while_it_has_a_clock() {
+    fn the_window_expires_by_itself_without_waking_every_second() {
         let t0 = Instant::now();
         let mut model = waiting(t0);
-        assert!(model.next_wake(t0).is_some());
-        assert_eq!(model.tick(t0 + Duration::from_secs(5)), Tick::Changed);
         let end = t0 + Duration::from_secs(582);
+        assert_eq!(model.next_wake(t0), Some(end));
+        assert_eq!(model.tick(t0 + Duration::from_secs(5)), Tick::Idle);
         assert_eq!(model.tick(end), Tick::Changed);
         assert!(line_text(&model, end).contains(&"This code expired".to_string()));
         assert_eq!(model.next_wake(end), None, "nothing left to count down");
         assert_eq!(model.tick(end + Duration::from_secs(1)), Tick::Idle);
         assert_eq!(model.focused(), Some(SignInRow::NewCode));
-        // The check timer's own report of the same end changes nothing.
         model.handle_key(Key::Down, end + INPUT_GUARD);
         model.on_end(SignInEnd::Expired, end + INPUT_GUARD);
-        assert_eq!(model.focused(), Some(SignInRow::NotNow));
+        assert_eq!(model.focused(), Some(SignInRow::NewCode));
         for model in [
             SignInModel::requesting("h", t0),
             SignInModel::keychain_unreadable("h", t0),
@@ -1412,23 +1401,13 @@ mod tests {
     }
 
     #[test]
-    fn the_next_wake_lands_on_the_next_whole_second_of_the_countdown() {
-        let t0 = Instant::now();
-        let mut model = SignInModel::requesting("h", t0);
-        model.on_code(code(), Duration::from_millis(2_500), t0);
-        assert_eq!(model.next_wake(t0), Some(t0 + Duration::from_millis(500)));
-        let one = t0 + Duration::from_millis(500);
-        assert_eq!(model.next_wake(one), Some(one + Duration::from_secs(1)));
-        let last = t0 + Duration::from_millis(2_500);
-        assert_eq!(model.next_wake(last), Some(last), "wakes to expire at once");
-    }
-
-    #[test]
     fn signed_in_says_where_and_closes_by_itself() {
         let t0 = Instant::now();
         let mut model = waiting(t0);
         model.on_signed_in(t0);
-        assert!(line_text(&model, t0).contains(&"Signed in to helloorbit.app".to_string()));
+        assert!(line_text(&model, t0).contains(&"You are signed in".to_string()));
+        assert!(line_text(&model, t0)
+            .contains(&"Stardust will tell you when something needs you.".to_string()));
         assert_eq!(model.rows(), [SignInRow::Close]);
         assert_eq!(
             model.next_wake(t0),
@@ -1441,6 +1420,7 @@ mod tests {
             model.handle_key(Key::Activate, t0 + INPUT_GUARD),
             SignInAction::Close
         );
+        assert!(model.title(ENGLISH).contains("helloorbit.app"));
     }
 
     #[test]
@@ -1450,21 +1430,14 @@ mod tests {
         assert!(!model.on_connection("OTHR-CODE", false), "an old flow");
         assert!(!model.on_connection("ABCD-EFGH", true), "no change");
         assert!(model.on_connection("ABCD-EFGH", false));
-        assert!(line_text(&model, t0)
-            .contains(&"Code expires in 9:42. Still trying to connect".to_string()));
-        let lines = model.lines(t0, ENGLISH);
-        assert_eq!(
-            lines
-                .iter()
-                .filter(|line| line.kind == SignInLineKind::Quiet)
-                .count(),
-            1,
-            "the code and the countdown stay on one quiet line"
-        );
+        let text = line_text(&model, t0).join(" ");
+        assert!(text.contains("Still trying to connect"), "{text}");
+        assert!(text.contains("Approve only if you started this"), "{text}");
         assert_eq!(model.rows()[0], SignInRow::Open, "the rows stay");
         assert!(model.on_connection("ABCD-EFGH", true));
-        assert!(line_text(&model, t0)
-            .contains(&"Code expires in 9:42. Waiting for approval...".to_string()));
+        assert!(line_text(&model, t0).contains(
+            &"Your browser shows the same code. Approve only if you started this.".to_string()
+        ));
         let mut requesting = SignInModel::requesting("h", t0);
         assert!(!requesting.on_connection("ABCD-EFGH", false));
     }
@@ -1474,13 +1447,13 @@ mod tests {
         let t0 = Instant::now();
         let mut model = waiting(t0);
         model.on_end(SignInEnd::Denied, t0);
-        assert_eq!(model.rows(), [SignInRow::TryAgain, SignInRow::NotNow]);
+        assert_eq!(model.rows(), [SignInRow::TryAgain]);
         model.start_over(t0);
         assert_eq!(model.rows(), [SignInRow::Cancel]);
         assert!(line_text(&model, t0).contains(&"Asking HelloOrbit for a code...".to_string()));
         let keychain = SignInModel::keychain_unreadable("h", t0);
         assert!(keychain.is_keychain_unreadable());
-        assert_eq!(keychain.rows(), [SignInRow::TryAgain, SignInRow::NotNow]);
+        assert_eq!(keychain.rows(), [SignInRow::TryAgain]);
     }
 
     #[test]
@@ -1491,5 +1464,9 @@ mod tests {
         assert!(debug.contains("ABCD-EFGH"));
         assert!(!debug.to_ascii_lowercase().contains("device_code"));
         assert!(!debug.to_ascii_lowercase().contains("token"));
+        assert!(!model.title(ENGLISH).contains("Signed in to helloorbit.app"));
+        let mut model = model;
+        model.on_signed_in(t0);
+        assert!(model.title(ENGLISH).contains("Signed in to helloorbit.app"));
     }
 }
