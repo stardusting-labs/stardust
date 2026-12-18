@@ -1833,8 +1833,10 @@ mod tests {
             assert_eq!(lines(&model, &view)[0].text, "Integrations");
             let empty = shown(&[], &DeliveryBoard::default());
             let found = lines(&open(&empty), &empty);
-            assert_eq!(found[1].text, "No integrations yet");
-            assert!(found[2].text.contains("integration add"));
+            assert_eq!(found[1].text, "No destinations yet");
+            assert!(found[2].text.contains("stardust integration add slack ops"));
+            assert!(!found[2].text.contains("KIND"));
+            assert!(!found[2].text.contains("ID"));
             assert_fits(&found);
         }
 

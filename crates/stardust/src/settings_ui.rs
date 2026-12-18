@@ -845,7 +845,6 @@ fn paint_panel(
             .iter()
             .filter(|line| line.kind == LineKind::Info)
             .collect();
-        canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
         if let Some(line) = info.first() {
             let text = canvas.fit_text(fonts, &line.text, label_style(theme), CONTENT_W);
             canvas.text(fonts, &text, PAD, y + 10.0, label_style(theme));
@@ -855,6 +854,7 @@ fn paint_panel(
             canvas.text(fonts, &text, PAD, y + 32.0, muted_style(theme));
         }
         y += PANEL_ROW_H;
+        canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
     }
     for (index, line) in lines.iter().enumerate() {
         match line.kind {
@@ -863,7 +863,6 @@ fn paint_panel(
                 let Some(entry) = panel.and_then(|panel| panel.entries.get(entry_index)) else {
                     continue;
                 };
-                canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
                 let label = format!("{}, #{}", entry.kind.label(), entry.id);
                 let label = canvas.fit_text(fonts, &label, label_style(theme), 220.0);
                 canvas.text(fonts, &label, PAD, y + 10.0, label_style(theme));
@@ -879,6 +878,7 @@ fn paint_panel(
                     canvas.focus_ring(Rect::new(PAD, y, CONTENT_W, PANEL_ROW_H));
                 }
                 y += PANEL_ROW_H;
+                canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
             }
             LineKind::Panel(PanelRow::Test(_)) => {
                 if let Some(target) = layout.target_for_line(index) {
@@ -911,6 +911,7 @@ fn paint_panel(
                     }
                 }
                 y += NEXT_PAGE_H;
+                canvas.fill_rect(Rect::new(PAD, y, CONTENT_W, 1.0), theme.border);
             }
             LineKind::Panel(PanelRow::Back) => {
                 if line.show_focus {
@@ -1207,6 +1208,22 @@ mod tests {
         assert!(super::PRIVACY_NOTE.contains("severity"));
         assert!(super::PRIVACY_NOTE.contains("delivery data"));
         assert_eq!(super::note_line_count(Some(&fonts)), 2.0);
+
+        let mut pixels = vec![0; (413 * height as u32) as usize];
+        paint_settings(
+            &mut pixels,
+            413,
+            height as u32,
+            1.0,
+            LIGHT,
+            &fonts,
+            &lines,
+            &view,
+            Language::English,
+            &SettingsErrors::default(),
+        );
+        assert_eq!(pixels[52 * 413 + 24], LIGHT.background);
+        assert_eq!(pixels[112 * 413 + 24], LIGHT.border);
     }
 
     #[test]
@@ -1227,8 +1244,17 @@ mod tests {
         let empty_info = lines
             .iter()
             .filter(|line| line.kind == LineKind::Info)
-            .count();
-        assert_eq!(empty_info, 2, "the empty state has its heading and hint");
+            .collect::<Vec<_>>();
+        assert_eq!(
+            empty_info.len(),
+            2,
+            "the empty state has its heading and hint"
+        );
+        assert_eq!(empty_info[0].text, "No destinations yet");
+        assert_eq!(
+            empty_info[1].text,
+            "To add Slack, run stardust integration add slack ops"
+        );
         let mut empty_pixels = vec![0; (413 * height as u32) as usize];
         paint_settings(
             &mut empty_pixels,

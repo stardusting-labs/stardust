@@ -731,7 +731,9 @@ pub fn paint_title_bar(
         title_style,
     );
     if back {
-        canvas.text(fonts, "‹ Back", 16.0, 10.0, quiet.weight(500));
+        let back_style = quiet.weight(500);
+        let back_y = (TITLE_HEIGHT - canvas.line_height(fonts, back_style)) / 2.0;
+        canvas.text(fonts, "‹ Back", 16.0, back_y, back_style);
     }
     canvas.text(
         fonts,
