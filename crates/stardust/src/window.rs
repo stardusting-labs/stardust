@@ -16,7 +16,7 @@ use crate::settings_ui;
 use crate::sign_in_ui;
 use crate::sprites;
 use crate::tray::{tray_text, Tray};
-use crate::ui::{Fonts, DARK, LIGHT};
+use crate::ui::{Fonts, DARK, LIGHT, TITLE_HEIGHT};
 use chrono::Utc;
 use stardust_core::a11y::{BUBBLE_BACKGROUND, BUBBLE_TEXT};
 use stardust_core::api::{https_origin, is_allowed_https_url, resolve_server_base, ENV_SERVER_URL};
@@ -33,7 +33,8 @@ use stardust_core::session_state::{
     Session as SessionModel, SessionDetail, SessionEvent, SessionState,
 };
 use stardust_core::settings::{
-    panel_view, Key, Row, SettingsAction, SettingsModel, SettingsView, SignInStage,
+    panel_view, Key, LineKind, PanelRow, Row, SettingsAction, SettingsModel, SettingsView,
+    SignInStage,
 };
 use stardust_core::signin_window::{
     opens_at_launch, LaunchWindow, SessionRead, SignInAction, SignInModel, Tick,
@@ -442,8 +443,9 @@ impl PopupApp {
         let origin = centered(monitor, width, height);
         let attributes = Window::default_attributes()
             .with_title(model.focus_label(&view, language))
-            .with_decorations(true)
+            .with_decorations(false)
             .with_resizable(false)
+            .with_transparent(true)
             .with_active(true)
             .with_position(PhysicalPosition::new(origin.x, origin.y))
             .with_inner_size(PhysicalSize::new(width, height));
@@ -621,13 +623,70 @@ impl PopupApp {
         };
         let action = settings.model.handle_key(key, &view);
         self.apply_settings(event_loop, action);
+        self.redraw_settings();
+    }
+
+    /// Drag from the drawn title bar, except over its actions. The native title
+    /// stays set so screen readers and the window list have a name.
+    fn drag_settings_title(&mut self) {
+        let Some(settings) = self.settings.as_ref() else {
+            return;
+        };
+        let x = settings.cursor_x;
+        let y = settings.cursor_y;
+        let on_action = settings
+            .layout
+            .close
+            .into_iter()
+            .chain(settings.layout.back)
+            .any(|rect| rect.contains(x, y));
+        if y >= 0.0 && y < TITLE_HEIGHT && !on_action {
+            let _ = settings.surface.window().drag_window();
+        }
+    }
+
+    fn drag_sign_in_title(&mut self) {
+        let Some(window) = self.sign_in_window.as_ref() else {
+            return;
+        };
+        let x = window.cursor_x;
+        let y = window.cursor_y;
+        let on_close = window.layout.close.is_some_and(|rect| rect.contains(x, y));
+        if y >= 0.0 && y < TITLE_HEIGHT && !on_close {
+            let _ = window.surface.window().drag_window();
+        }
     }
 
     fn on_settings_click(&mut self, event_loop: &ActiveEventLoop) {
         let view = self.settings_view();
+        let language = self.language();
         let Some(settings) = self.settings.as_mut() else {
             return;
         };
+        if settings
+            .layout
+            .close
+            .is_some_and(|rect| rect.contains(settings.cursor_x, settings.cursor_y))
+        {
+            self.close_settings();
+            return;
+        }
+        if settings
+            .layout
+            .back
+            .is_some_and(|rect| rect.contains(settings.cursor_x, settings.cursor_y))
+        {
+            let lines = settings.model.lines(&view, language);
+            let Some(index) = lines
+                .iter()
+                .position(|line| line.kind == LineKind::Panel(PanelRow::Back))
+            else {
+                return;
+            };
+            let action = settings.model.click(index, &view);
+            self.apply_settings(event_loop, action);
+            return;
+        }
         let Some(index) = settings.layout.hit(settings.cursor_x, settings.cursor_y) else {
             return;
         };
@@ -853,7 +912,9 @@ impl PopupApp {
             SignInModel::requesting(host, now)
         };
         let scale = self.session.live.scale_factor() as f32;
-        let (width, height) = sign_in_ui::physical_size(scale, model.max_lines());
+        let lines = model.lines(now, self.language());
+        let logical_height = sign_in_ui::logical_height_for_lines(&lines, &self.fonts);
+        let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
         let monitor = self.monitors.first().copied().unwrap_or(ScreenRect {
             x: 0,
             y: 0,
@@ -864,8 +925,9 @@ impl PopupApp {
         let title = model.title(self.language());
         let attributes = Window::default_attributes()
             .with_title(title.as_str())
-            .with_decorations(true)
+            .with_decorations(false)
             .with_resizable(false)
+            .with_transparent(true)
             .with_active(true)
             .with_position(PhysicalPosition::new(origin.x, origin.y))
             .with_inner_size(PhysicalSize::new(width, height));
@@ -959,6 +1021,17 @@ impl PopupApp {
             window.surface.window().set_title(&title);
             window.title = title;
         }
+        let lines = window.model.lines(now, language);
+        let logical_height = sign_in_ui::logical_height_for_lines(&lines, &self.fonts);
+        let scale = window.surface.window().scale_factor() as f32;
+        let (width, height) = sign_in_ui::physical_size_for_height(scale, logical_height);
+        let current = window.surface.window().inner_size();
+        if current.width != width || current.height != height {
+            let _ = window
+                .surface
+                .window()
+                .request_inner_size(PhysicalSize::new(width, height));
+        }
         window.next_tick = window.model.next_wake(now);
         window.surface.window().request_redraw();
     }
@@ -1006,12 +1079,21 @@ impl PopupApp {
         };
         let action = window.model.handle_key(key, Instant::now());
         self.apply_sign_in_window(event_loop, action);
+        self.redraw_sign_in_window();
     }
 
     fn on_sign_in_window_click(&mut self, event_loop: &ActiveEventLoop) {
         let Some(window) = self.sign_in_window.as_mut() else {
             return;
         };
+        if window
+            .layout
+            .close
+            .is_some_and(|rect| rect.contains(window.cursor_x, window.cursor_y))
+        {
+            self.close_sign_in_window(event_loop);
+            return;
+        }
         let Some(index) = window.layout.hit(window.cursor_x, window.cursor_y) else {
             return;
         };
@@ -1663,7 +1745,14 @@ impl ApplicationHandler<Wake> for PopupApp {
                     state: ElementState::Pressed,
                     button: MouseButton::Left,
                     ..
-                } => self.on_sign_in_window_click(event_loop),
+                } => {
+                    if let Some(window) = self.sign_in_window.as_mut() {
+                        window.model.pointer_down();
+                    }
+                    self.drag_sign_in_title();
+                    self.on_sign_in_window_click(event_loop);
+                    self.redraw_sign_in_window();
+                }
                 _ => {}
             }
             return;
@@ -1690,7 +1779,14 @@ impl ApplicationHandler<Wake> for PopupApp {
                     state: ElementState::Pressed,
                     button: MouseButton::Left,
                     ..
-                } => self.on_settings_click(event_loop),
+                } => {
+                    if let Some(settings) = self.settings.as_mut() {
+                        settings.model.pointer_down();
+                    }
+                    self.drag_settings_title();
+                    self.on_settings_click(event_loop);
+                    self.redraw_settings();
+                }
                 _ => {}
             }
             return;
@@ -2075,16 +2171,18 @@ mod tests {
         scale: f32,
         theme: Theme,
     ) -> (Vec<u32>, u32, u32, crate::sign_in_ui::SignInLayout) {
-        let (width, height) = crate::sign_in_ui::physical_size(scale, model.max_lines());
-        let mut buffer = vec![0_u32; (width * height) as usize];
         let lines = model.lines(now, Language::English);
+        let fonts = crate::ui::Fonts::new();
+        let logical_height = crate::sign_in_ui::logical_height_for_lines(&lines, &fonts);
+        let (width, height) = crate::sign_in_ui::physical_size_for_height(scale, logical_height);
+        let mut buffer = vec![0_u32; (width * height) as usize];
         let layout = crate::sign_in_ui::paint_sign_in(
             &mut buffer,
             width,
             height,
             scale,
             theme,
-            &crate::ui::Fonts::new(),
+            &fonts,
             &lines,
         );
         (buffer, width, height, layout)
@@ -2265,14 +2363,16 @@ mod tests {
         for (_, model) in all_sign_in_states(t0) {
             for scale in [1.0, 1.5, 2.0] {
                 let (_, width, height, layout) = sign_in_pixels(&model, t0, scale, LIGHT);
+                let lines = model.lines(t0, Language::English);
+                let logical_height =
+                    crate::sign_in_ui::logical_height_for_lines(&lines, &crate::ui::Fonts::new());
                 assert_eq!(
                     (width, height),
-                    crate::sign_in_ui::physical_size(scale, model.max_lines())
+                    crate::sign_in_ui::physical_size_for_height(scale, logical_height)
                 );
                 assert!(layout.targets.iter().all(|target| {
                     target.rect.right() <= crate::sign_in_ui::LOGICAL_WIDTH
-                        && target.rect.bottom()
-                            <= crate::sign_in_ui::logical_height(model.max_lines())
+                        && target.rect.bottom() <= logical_height
                 }));
             }
         }
@@ -2281,7 +2381,11 @@ mod tests {
     #[test]
     fn the_sign_in_window_draws_the_code_large_and_marks_the_focused_row() {
         let t0 = Instant::now();
-        let model = waiting(t0);
+        let mut model = waiting(t0);
+        model.handle_key(
+            stardust_core::settings::Key::Tab,
+            t0 + Duration::from_secs(1),
+        );
         let scale = 2.0;
         let (pixels, width, _, layout) = sign_in_pixels(&model, t0, scale, LIGHT);
         assert!(pixels.contains(&LIGHT.background));
@@ -2294,7 +2398,10 @@ mod tests {
             .iter()
             .position(|line| line.kind == SignInLineKind::Code)
             .unwrap();
-        assert_eq!(lines[code_at + 1].kind, SignInLineKind::CodeGap);
+        assert_eq!(
+            lines[code_at + 1].kind,
+            SignInLineKind::Row(SignInRow::Open)
+        );
         let code = layout.rect_for_line(code_at).unwrap();
         let left = (code.x * scale) as u32;
         let right = (code.right() * scale).ceil() as u32;
@@ -2311,7 +2418,7 @@ mod tests {
         );
 
         let focused_at = lines.iter().position(|line| line.focused).unwrap();
-        assert_eq!(lines[focused_at].kind, SignInLineKind::Row(SignInRow::Open));
+        assert_eq!(lines[focused_at].kind, SignInLineKind::Row(SignInRow::Copy));
         let target = layout.target_for_line(focused_at).unwrap();
         let ring = target.rect.outset(3.0);
         let ring_left = (ring.x * scale).floor().max(0.0) as u32;
@@ -2331,7 +2438,7 @@ mod tests {
                 let (pixels, _, _, layout) = sign_in_pixels(&model, t0, 1.5, theme);
                 assert!(pixels.contains(&theme.background), "{name}");
                 assert!(pixels.contains(&theme.text), "{name}");
-                let expected_primary = if name == "requesting" { 0 } else { 1 };
+                let expected_primary = 1;
                 assert_eq!(layout.primary_count(), expected_primary, "{name}");
             }
         }
@@ -2360,23 +2467,23 @@ mod tests {
         let after = t0 + Duration::from_secs(1);
         let mut model = waiting(t0);
         let lines = model.lines(after, Language::English);
-        let cancel_at = lines
+        let open_at = lines
             .iter()
-            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Cancel))
+            .position(|line| line.kind == SignInLineKind::Row(SignInRow::Open))
             .unwrap();
         let (_, _, _, layout) = sign_in_pixels(&model, after, 3.0, LIGHT);
-        let target = layout.target_for_line(cancel_at).unwrap();
+        let target = layout.target_for_line(open_at).unwrap();
         assert_eq!(
             layout.hit(
                 target.rect.x + target.rect.w / 2.0,
                 target.rect.y + target.rect.h / 2.0
             ),
-            Some(cancel_at)
+            Some(open_at)
         );
-        assert_eq!(
-            model.click(cancel_at, after),
-            stardust_core::signin_window::SignInAction::Close
-        );
+        assert!(matches!(
+            model.click(open_at, after),
+            stardust_core::signin_window::SignInAction::Open(_)
+        ));
     }
 
     /// Writes what each state looks like, to look at by eye. Nothing else in
