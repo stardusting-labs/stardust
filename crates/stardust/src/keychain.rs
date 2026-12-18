@@ -31,19 +31,17 @@ impl KeychainTokenStore {
 
 impl TokenStore for KeychainTokenStore {
     fn store(&self, token: &StoredToken) -> Result<(), TokenError> {
-        let entry = self
-            .entry(TOKEN_ACCOUNT)
-            .map_err(|_| TokenError::Keychain)?;
+        let entry = self.entry(TOKEN_ACCOUNT).map_err(|err| token_error(&err))?;
         entry
             .set_password(&token.to_json())
-            .map_err(|_| TokenError::Keychain)
+            .map_err(|err| token_error(&err))
     }
 
     fn load(&self, now: DateTime<Utc>) -> Result<Option<StoredToken>, TokenError> {
         let entry = match self.entry(TOKEN_ACCOUNT) {
             Ok(entry) => entry,
-            Err(err) if missing(&err) => return Ok(None),
-            Err(_) => return Err(TokenError::Keychain),
+            Err(err) if no_entry(&err) => return Ok(None),
+            Err(err) => return Err(token_error(&err)),
         };
         match entry.get_password() {
             Ok(secret) => match StoredToken::from_json(&secret, now)? {
@@ -53,21 +51,21 @@ impl TokenStore for KeychainTokenStore {
                     Ok(None)
                 }
             },
-            Err(err) if missing(&err) => Ok(None),
-            Err(_) => Err(TokenError::Keychain),
+            Err(err) if no_entry(&err) => Ok(None),
+            Err(err) => Err(token_error(&err)),
         }
     }
 
     fn clear(&self) -> Result<(), TokenError> {
         let entry = match self.entry(TOKEN_ACCOUNT) {
             Ok(entry) => entry,
-            Err(err) if missing(&err) => return Ok(()),
-            Err(_) => return Err(TokenError::Keychain),
+            Err(err) if no_entry(&err) => return Ok(()),
+            Err(err) => return Err(token_error(&err)),
         };
         match entry.delete_credential() {
             Ok(()) => Ok(()),
-            Err(err) if missing(&err) => Ok(()),
-            Err(_) => Err(TokenError::Keychain),
+            Err(err) if no_entry(&err) => Ok(()),
+            Err(err) => Err(token_error(&err)),
         }
     }
 }
@@ -110,23 +108,33 @@ impl SecretStore for KeychainTokenStore {
     }
 }
 
-/// No saved item, or no keychain service on this machine.
+/// No saved token record.
+fn no_entry(err: &keyring::Error) -> bool {
+    matches!(err, keyring::Error::NoEntry)
+}
+
+fn token_error(err: &keyring::Error) -> TokenError {
+    if matches!(err, keyring::Error::NoDefaultStore) {
+        TokenError::KeychainUnavailable
+    } else {
+        TokenError::Keychain
+    }
+}
+
+/// No saved integration secret, or no keychain service on this machine.
 ///
-/// Matched on the error variant, not the message, because the message text
-/// differs between the macOS, Windows, and Secret Service stores.
+/// Integration reads treat both as absent; the sign-in token path tells them
+/// apart so it can give the right next step.
 fn missing(err: &keyring::Error) -> bool {
-    matches!(
-        err,
-        keyring::Error::NoEntry | keyring::Error::NoDefaultStore
-    )
+    no_entry(err) || matches!(err, keyring::Error::NoDefaultStore)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{missing, KeychainTokenStore};
+    use super::{no_entry, token_error, KeychainTokenStore};
     use chrono::{TimeDelta, Utc};
     use stardust_core::integrations::{SecretError, SecretStore};
-    use stardust_core::token::{StoredToken, TokenStore};
+    use stardust_core::token::{StoredToken, TokenError, TokenStore};
 
     const SECRET_ACCOUNT_A: &str = "integration-a";
     const SECRET_ACCOUNT_B: &str = "integration-b";
@@ -152,16 +160,27 @@ mod tests {
     }
 
     #[test]
-    fn only_the_no_entry_and_no_store_variants_count_as_missing() {
-        assert!(missing(&keyring::Error::NoEntry));
-        assert!(missing(&keyring::Error::NoDefaultStore));
+    fn only_the_no_entry_variant_means_the_token_is_absent() {
+        assert!(no_entry(&keyring::Error::NoEntry));
+        assert!(!no_entry(&keyring::Error::NoDefaultStore));
         let platform = keyring::Error::PlatformFailure(Box::new(std::io::Error::other(
             "element not found in the vault",
         )));
-        assert!(!missing(&platform));
-        assert!(!missing(&keyring::Error::NoStorageAccess(Box::new(
+        assert!(!no_entry(&platform));
+        assert!(!no_entry(&keyring::Error::NoStorageAccess(Box::new(
             std::io::Error::other("no such keychain")
         ))));
+    }
+
+    #[test]
+    fn a_missing_keychain_service_is_not_a_locked_keychain() {
+        assert_eq!(
+            token_error(&keyring::Error::NoDefaultStore),
+            TokenError::KeychainUnavailable
+        );
+        let locked =
+            keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("keychain is locked")));
+        assert_eq!(token_error(&locked), TokenError::Keychain);
     }
 
     #[test]

@@ -146,7 +146,7 @@ pub fn adopt_session(live: &LivePet, read: SessionRead, now: chrono::DateTime<Ut
             live.set_session(session.clone());
             session
         }
-        SessionRead::Unreadable => {
+        SessionRead::Unreadable | SessionRead::Unavailable => {
             live.apply_session(SessionEvent::KeychainUnavailable, now)
                 .session
         }

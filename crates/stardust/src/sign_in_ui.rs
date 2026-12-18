@@ -431,6 +431,10 @@ mod tests {
                 "keychain-unreadable",
                 SignInModel::keychain_unreadable("helloorbit.app", now),
             ),
+            (
+                "keychain-unavailable",
+                SignInModel::keychain_unavailable("helloorbit.app", now),
+            ),
         ]
     }
 
@@ -610,6 +614,7 @@ mod tests {
                     | "unavailable"
                     | "keychain-failed"
                     | "keychain-unreadable"
+                    | "keychain-unavailable"
             )
         }) {
             let lines = model.lines(now, Language::English);

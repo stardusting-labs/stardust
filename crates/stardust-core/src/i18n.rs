@@ -109,6 +109,7 @@ pub enum Msg {
     SignInUnavailable,
     SignInKeychainFailed,
     SignInKeychainUnreadable,
+    SignInKeychainUnavailable,
     SignInCodesHeading,
     SignInSignedInHeading,
     SignInSignedInDetail,
@@ -119,6 +120,7 @@ pub enum Msg {
     SignInKeychainFailedDetail,
     SignInKeychainUnreadableHeading,
     SignInKeychainUnreadableDetail,
+    SignInKeychainUnavailableDetail,
     SignInRowOpen,
     SignInRowCopy,
     SignInRowCancel,
@@ -136,7 +138,7 @@ pub enum Msg {
     SessionLimitOnly,
 }
 
-pub const ALL_MSGS: [Msg; 122] = [
+pub const ALL_MSGS: [Msg; 124] = [
     Msg::MenuPet,
     Msg::MenuCheckNow,
     Msg::MenuQuit,
@@ -234,6 +236,7 @@ pub const ALL_MSGS: [Msg; 122] = [
     Msg::SignInUnavailable,
     Msg::SignInKeychainFailed,
     Msg::SignInKeychainUnreadable,
+    Msg::SignInKeychainUnavailable,
     Msg::SignInCodesHeading,
     Msg::SignInSignedInHeading,
     Msg::SignInSignedInDetail,
@@ -244,6 +247,7 @@ pub const ALL_MSGS: [Msg; 122] = [
     Msg::SignInKeychainFailedDetail,
     Msg::SignInKeychainUnreadableHeading,
     Msg::SignInKeychainUnreadableDetail,
+    Msg::SignInKeychainUnavailableDetail,
     Msg::SignInRowOpen,
     Msg::SignInRowCopy,
     Msg::SignInRowCancel,
@@ -367,12 +371,9 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInExpired => "This code expired",
         Msg::SignInOffline => "Cannot reach HelloOrbit",
         Msg::SignInUnavailable => "Sign-in is not available right now.",
-        Msg::SignInKeychainFailed => {
-            "Stardust could not save your sign-in on this computer. Try again."
-        }
-        Msg::SignInKeychainUnreadable => {
-            "Stardust could not read your sign-in on this computer. Try again."
-        }
+        Msg::SignInKeychainFailed => "Could not save your sign-in",
+        Msg::SignInKeychainUnreadable => "Could not read your sign-in",
+        Msg::SignInKeychainUnavailable => "No system keychain",
         Msg::SignInCodesHeading => "Check that the codes match",
         Msg::SignInSignedInHeading => "You are signed in",
         Msg::SignInSignedInDetail => "Stardust will tell you when something needs you.",
@@ -380,9 +381,12 @@ fn english(msg: Msg) -> &'static str {
         Msg::SignInUnavailableDetail => "Try again in a moment.",
         Msg::SignInOfflineDetail => "Check your connection, then try again.",
         Msg::SignInKeychainFailedHeading => "Could not save your sign-in",
-        Msg::SignInKeychainFailedDetail => "Stardust could not save it on this computer.",
+        Msg::SignInKeychainFailedDetail => "Unlock your system keychain, then try again.",
         Msg::SignInKeychainUnreadableHeading => "Could not read your sign-in",
-        Msg::SignInKeychainUnreadableDetail => "Stardust could not read it on this computer.",
+        Msg::SignInKeychainUnreadableDetail => "Unlock your system keychain, then try again.",
+        Msg::SignInKeychainUnavailableDetail => {
+            "This computer has no keychain service. Stardust needs one to stay signed in."
+        }
         Msg::SignInRowOpen => "Open browser",
         Msg::SignInRowCopy => "Copy code",
         Msg::SignInRowCancel => "Cancel",
@@ -436,11 +440,22 @@ mod tests {
     fn the_plain_sign_in_and_integration_status_wording_is_used() {
         assert_eq!(
             super::tr(Language::English, super::Msg::SignInKeychainFailed),
-            "Stardust could not save your sign-in on this computer. Try again."
+            "Could not save your sign-in"
         );
         assert_eq!(
             super::tr(Language::English, super::Msg::SignInKeychainUnreadable),
-            "Stardust could not read your sign-in on this computer. Try again."
+            "Could not read your sign-in"
+        );
+        assert_eq!(
+            super::tr(Language::English, super::Msg::SignInKeychainFailedDetail),
+            "Unlock your system keychain, then try again."
+        );
+        assert_eq!(
+            super::tr(
+                Language::English,
+                super::Msg::SignInKeychainUnavailableDetail
+            ),
+            "This computer has no keychain service. Stardust needs one to stay signed in."
         );
         assert_eq!(
             super::tr(Language::English, super::Msg::SignInUnavailable),

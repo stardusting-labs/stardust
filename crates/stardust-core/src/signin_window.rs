@@ -40,6 +40,8 @@ pub enum SessionRead {
     /// The keychain could not be read. A corrupt record is not this: a new
     /// sign-in overwrites it, so it counts as [`SessionRead::Missing`].
     Unreadable,
+    /// This computer has no keychain service.
+    Unavailable,
 }
 
 pub fn read_session(store: &dyn TokenStore, now: DateTime<Utc>) -> SessionRead {
@@ -48,6 +50,7 @@ pub fn read_session(store: &dyn TokenStore, now: DateTime<Utc>) -> SessionRead {
             until: Some(token.expires_at()),
         },
         Err(TokenError::Keychain) => SessionRead::Unreadable,
+        Err(TokenError::KeychainUnavailable) => SessionRead::Unavailable,
         Ok(None) | Err(_) => SessionRead::Missing,
     }
 }
@@ -61,7 +64,7 @@ pub fn session_from_read(read: SessionRead, now: DateTime<Utc>) -> Session {
         }
         SessionRead::Usable { until: None } => Session::signed_in(DateTime::<Utc>::MAX_UTC),
         SessionRead::Missing => Session::signed_out(),
-        SessionRead::Unreadable => {
+        SessionRead::Unreadable | SessionRead::Unavailable => {
             Session::signed_out()
                 .apply(SessionEvent::KeychainUnavailable, now)
                 .session
@@ -75,6 +78,7 @@ pub enum LaunchWindow {
     None,
     SignIn,
     KeychainUnreadable,
+    KeychainUnavailable,
 }
 
 /// The launch rule. `--headless` and a machine with no display never reach it.
@@ -86,6 +90,7 @@ pub fn opens_at_launch(flag: bool, session: SessionRead) -> LaunchWindow {
         SessionRead::Usable { .. } => LaunchWindow::None,
         SessionRead::Missing => LaunchWindow::SignIn,
         SessionRead::Unreadable => LaunchWindow::KeychainUnreadable,
+        SessionRead::Unavailable => LaunchWindow::KeychainUnavailable,
     }
 }
 
@@ -97,6 +102,7 @@ pub enum SignInEnd {
     Offline,
     Unavailable,
     KeychainFailed,
+    KeychainUnavailable,
 }
 
 impl SignInEnd {
@@ -113,6 +119,13 @@ impl SignInEnd {
         }
     }
 
+    pub fn from_keychain_error(err: &TokenError) -> Self {
+        match err {
+            TokenError::KeychainUnavailable => Self::KeychainUnavailable,
+            _ => Self::KeychainFailed,
+        }
+    }
+
     pub fn message(self, language: Language) -> &'static str {
         tr(
             language,
@@ -122,6 +135,7 @@ impl SignInEnd {
                 Self::Offline => Msg::SignInOffline,
                 Self::Unavailable => Msg::SignInUnavailable,
                 Self::KeychainFailed => Msg::SignInKeychainFailed,
+                Self::KeychainUnavailable => Msg::SignInKeychainUnavailable,
             },
         )
     }
@@ -136,6 +150,7 @@ impl SignInEnd {
                 Self::Offline => Msg::SignInOffline,
                 Self::Unavailable => Msg::SignInUnavailableHeading,
                 Self::KeychainFailed => Msg::SignInKeychainFailedHeading,
+                Self::KeychainUnavailable => Msg::SignInKeychainUnavailable,
             },
         )
     }
@@ -150,6 +165,7 @@ impl SignInEnd {
                 Self::Offline => Msg::SignInOfflineDetail,
                 Self::Unavailable => Msg::SignInUnavailableDetail,
                 Self::KeychainFailed => Msg::SignInKeychainFailedDetail,
+                Self::KeychainUnavailable => Msg::SignInKeychainUnavailableDetail,
             },
         )
     }
@@ -188,6 +204,7 @@ enum Stage {
     },
     Ended(SignInEnd),
     KeychainUnreadable,
+    KeychainUnavailable,
 }
 
 /// What a key or a click asks the app to do.
@@ -278,6 +295,18 @@ impl SignInModel {
     pub fn keychain_unreadable(host: impl Into<String>, now: Instant) -> Self {
         Self {
             stage: Stage::KeychainUnreadable,
+            focus: 0,
+            host: host.into(),
+            input_after: now + INPUT_GUARD,
+            show_focus: false,
+            code_lifetime: None,
+        }
+    }
+
+    /// The window opens saying this computer has no keychain service.
+    pub fn keychain_unavailable(host: impl Into<String>, now: Instant) -> Self {
+        Self {
+            stage: Stage::KeychainUnavailable,
             focus: 0,
             host: host.into(),
             input_after: now + INPUT_GUARD,
@@ -417,6 +446,9 @@ impl SignInModel {
             }
             Stage::SignedIn { .. } => vec![SignInRow::Close],
             Stage::Ended(SignInEnd::Expired) => vec![SignInRow::NewCode],
+            Stage::Ended(SignInEnd::KeychainUnavailable) | Stage::KeychainUnavailable => {
+                vec![SignInRow::Close]
+            }
             Stage::Ended(_) | Stage::KeychainUnreadable => vec![SignInRow::TryAgain],
         }
     }
@@ -559,6 +591,10 @@ impl SignInModel {
                 tr(language, Msg::SignInKeychainUnreadableHeading).to_string(),
                 vec![tr(language, Msg::SignInKeychainUnreadableDetail).to_string()],
             ),
+            Stage::KeychainUnavailable => (
+                tr(language, Msg::SignInKeychainUnavailable).to_string(),
+                vec![tr(language, Msg::SignInKeychainUnavailableDetail).to_string()],
+            ),
         };
         lines.push(SignInLine::new(SignInLineKind::Info, heading));
         for detail in details {
@@ -617,6 +653,9 @@ impl SignInModel {
             Stage::Ended(end) => format!("{name} - {}", end.message(language)),
             Stage::KeychainUnreadable => {
                 format!("{name} - {}", tr(language, Msg::SignInKeychainUnreadable))
+            }
+            Stage::KeychainUnavailable => {
+                format!("{name} - {}", tr(language, Msg::SignInKeychainUnavailable))
             }
         }
     }
@@ -813,6 +852,7 @@ mod tests {
             ("offline", SignInEnd::Offline),
             ("unavailable", SignInEnd::Unavailable),
             ("keychain-failed", SignInEnd::KeychainFailed),
+            ("keychain-unavailable", SignInEnd::KeychainUnavailable),
         ] {
             let mut ended = waiting(t0);
             ended.on_end(end, t0);
@@ -826,7 +866,8 @@ mod tests {
         let usable = SessionRead::Usable { until: None };
         let missing = SessionRead::Missing;
         let unreadable = SessionRead::Unreadable;
-        for session in [usable, missing, unreadable] {
+        let unavailable = SessionRead::Unavailable;
+        for session in [usable, missing, unreadable, unavailable] {
             assert_eq!(
                 opens_at_launch(false, session),
                 LaunchWindow::None,
@@ -838,6 +879,10 @@ mod tests {
         assert_eq!(
             opens_at_launch(true, unreadable),
             LaunchWindow::KeychainUnreadable
+        );
+        assert_eq!(
+            opens_at_launch(true, unavailable),
+            LaunchWindow::KeychainUnavailable
         );
     }
 
@@ -878,6 +923,10 @@ mod tests {
         assert_eq!(
             read_session(&Broken(TokenError::Keychain), now),
             SessionRead::Unreadable
+        );
+        assert_eq!(
+            read_session(&Broken(TokenError::KeychainUnavailable), now),
+            SessionRead::Unavailable
         );
         assert_eq!(
             read_session(&Broken(TokenError::Corrupt), now),
@@ -1013,7 +1062,7 @@ mod tests {
             (
                 SignInEnd::KeychainFailed,
                 "Could not save your sign-in",
-                "Stardust could not save it on this computer.",
+                "Unlock your system keychain, then try again.",
                 SignInRow::TryAgain,
             ),
         ];
@@ -1035,6 +1084,30 @@ mod tests {
                 model.handle_key(Key::Escape, after),
                 SignInAction::Close,
                 "{end:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_keychain_service_says_so_and_does_not_offer_a_useless_retry() {
+        let t0 = Instant::now();
+        let mut ended = waiting(t0);
+        ended.on_end(SignInEnd::KeychainUnavailable, t0);
+        for mut model in [
+            SignInModel::keychain_unavailable("helloorbit.app", t0),
+            ended,
+        ] {
+            let lines = model.lines(t0, ENGLISH);
+            assert!(lines.iter().any(|line| line.text == "No system keychain"));
+            assert!(lines.iter().any(|line| {
+                line.text
+                    == "This computer has no keychain service. Stardust needs one to stay signed in."
+            }));
+            assert_eq!(model.rows(), [SignInRow::Close]);
+            assert!(!model.rows().contains(&SignInRow::TryAgain));
+            assert_eq!(
+                model.handle_key(Key::Activate, t0 + INPUT_GUARD),
+                SignInAction::Close
             );
         }
     }
@@ -1082,6 +1155,14 @@ mod tests {
         ] {
             assert_eq!(SignInEnd::from_error(&err), SignInEnd::Unavailable, "{err}");
         }
+        assert_eq!(
+            SignInEnd::from_keychain_error(&TokenError::Keychain),
+            SignInEnd::KeychainFailed
+        );
+        assert_eq!(
+            SignInEnd::from_keychain_error(&TokenError::KeychainUnavailable),
+            SignInEnd::KeychainUnavailable
+        );
     }
 
     #[test]

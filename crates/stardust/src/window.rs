@@ -54,6 +54,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Window, WindowId, WindowLevel};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignInStart {
+    Normal,
+    KeychainUnreadable,
+    KeychainUnavailable,
+}
+
 const BUBBLE_COLOR: u32 = BUBBLE_BACKGROUND;
 const TEXT_COLOR: u32 = BUBBLE_TEXT;
 /// How often the tray's "Next check" line is redrawn while nothing else happens.
@@ -881,8 +888,13 @@ impl PopupApp {
         }
         match crate::signin::session() {
             SessionRead::Usable { until } => self.found_session(until),
-            SessionRead::Missing => self.open_sign_in_window(event_loop, false),
-            SessionRead::Unreadable => self.open_sign_in_window(event_loop, true),
+            SessionRead::Missing => self.open_sign_in_window(event_loop, SignInStart::Normal),
+            SessionRead::Unreadable => {
+                self.open_sign_in_window(event_loop, SignInStart::KeychainUnreadable)
+            }
+            SessionRead::Unavailable => {
+                self.open_sign_in_window(event_loop, SignInStart::KeychainUnavailable)
+            }
         }
     }
 
@@ -897,7 +909,7 @@ impl PopupApp {
         self.on_sign_in(SignInUpdate::Done);
     }
 
-    fn open_sign_in_window(&mut self, event_loop: &ActiveEventLoop, keychain_unreadable: bool) {
+    fn open_sign_in_window(&mut self, event_loop: &ActiveEventLoop, start: SignInStart) {
         let now = Instant::now();
         let host = server_host(
             &self
@@ -906,10 +918,10 @@ impl PopupApp {
                 .lock()
                 .unwrap_or_else(|err| err.into_inner()),
         );
-        let model = if keychain_unreadable {
-            SignInModel::keychain_unreadable(host, now)
-        } else {
-            SignInModel::requesting(host, now)
+        let model = match start {
+            SignInStart::Normal => SignInModel::requesting(host, now),
+            SignInStart::KeychainUnreadable => SignInModel::keychain_unreadable(host, now),
+            SignInStart::KeychainUnavailable => SignInModel::keychain_unavailable(host, now),
         };
         let scale = self.session.live.scale_factor() as f32;
         let lines = model.lines(now, self.language());
@@ -934,7 +946,7 @@ impl PopupApp {
         match self.surface_for(event_loop, attributes) {
             Ok(surface) => {
                 surface.window().request_redraw();
-                let attempt = if keychain_unreadable {
+                let attempt = if start != SignInStart::Normal {
                     self.session
                         .live
                         .apply_session(SessionEvent::KeychainUnavailable, Utc::now());
@@ -1146,7 +1158,7 @@ impl PopupApp {
                     self.close_sign_in_window(event_loop);
                     return true;
                 }
-                SessionRead::Unreadable => return false,
+                SessionRead::Unreadable | SessionRead::Unavailable => return false,
                 SessionRead::Missing => {}
             }
         }
@@ -1704,11 +1716,15 @@ impl ApplicationHandler<Wake> for PopupApp {
                 }
                 LaunchWindow::SignIn => {
                     self.pending_first_run = !onboarded;
-                    self.open_sign_in_window(event_loop, false);
+                    self.open_sign_in_window(event_loop, SignInStart::Normal);
                 }
                 LaunchWindow::KeychainUnreadable => {
                     self.pending_first_run = !onboarded;
-                    self.open_sign_in_window(event_loop, true);
+                    self.open_sign_in_window(event_loop, SignInStart::KeychainUnreadable);
+                }
+                LaunchWindow::KeychainUnavailable => {
+                    self.pending_first_run = !onboarded;
+                    self.open_sign_in_window(event_loop, SignInStart::KeychainUnavailable);
                 }
             }
         }
@@ -2161,6 +2177,10 @@ mod tests {
             (
                 "keychain-unreadable",
                 SignInModel::keychain_unreadable("helloorbit.app", t0),
+            ),
+            (
+                "keychain-unavailable",
+                SignInModel::keychain_unavailable("helloorbit.app", t0),
             ),
         ]
     }
