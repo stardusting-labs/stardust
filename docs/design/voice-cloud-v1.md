@@ -1,6 +1,6 @@
 # Stardust voice cloud v1 draft
 
-**Proposed, not served by ORBIT.** This is a Stardust client proposal. The ORBIT desktop contract at `rust-orbit` main `e8403a39` documents device sign-in, desktop status, and alerts and explicitly excludes chat. A server route and its provider require a separate ORBIT decision.
+**Proposed, not served by HelloOrbit.** This is a Stardust client proposal. The HelloOrbit desktop contract at server commit `e8403a39` documents device sign-in, desktop status, and alerts and explicitly excludes chat. A server route and its provider require a separate HelloOrbit decision.
 
 ## User interaction
 
@@ -10,7 +10,7 @@ The `stardust-core` state machine exposes `Idle`, `Recording`, `Sending`, `Answe
 
 ## Proposed request
 
-- `POST /api/pqc/v1/desktop/voice/turn` on the configured ORBIT origin.
+- `POST /api/pqc/v1/desktop/voice/turn` on the configured HelloOrbit origin.
 - Send the desktop access token in the `Authorization: Bearer` header over HTTPS. Plain HTTP is reserved for loopback development and tests. Redirects are disabled.
 - Send `Content-Type: audio/wav` and `Accept: application/json`. The body is a canonical 44-byte RIFF/WAVE header followed by little-endian mono PCM16 data at 16,000 Hz. One turn contains 1 to 160,000 samples and at most 320,044 bytes. The server would also enforce the limit and derive workspace authorization from the desktop session.
 - The client sends one request per submitted turn. The flag `STARDUST_VOICE_V1` enables it only for the exact value `1`.
@@ -36,4 +36,4 @@ An HTTP `200` JSON `{"kind":"not_available"}` represents an unavailable turn. A 
 
 ## Evidence and handoff
 
-Unit tests exercise the audio and state boundaries. Loopback HTTP tests exercise the proposed wire format and failure behavior. Provider authentication, evidence grounding, data retention, and production behavior require ORBIT review and integration evidence. Real microphone capture requires the owner’s crate card for this lane.
+Unit tests exercise the audio and state boundaries. Loopback HTTP tests exercise the proposed wire format and failure behavior. Provider authentication, evidence grounding, data retention, and production behavior require HelloOrbit review and integration evidence. Real microphone capture requires the owner’s crate card for this lane.
