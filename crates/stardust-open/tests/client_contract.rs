@@ -105,11 +105,43 @@ async fn endpoint_tool_rejects_non_public_domains_before_transport() {
 
     for domain in [
         "127.0.0.1",
+        "192.0.2.1",
+        "127.1",
+        "0x7f.0.0.1",
+        "0177.0.0.1",
+        "2130706433",
+        "017700000001",
+        "０１２７.0.0.1",
         "[::1]",
+        "::1",
+        "[::ffff:127.0.0.1]",
+        "::ffff:7f00:1",
+        "[2001:db8::1]",
         "localhost",
         "localhost.",
+        "LOCALHOST",
         "printer.local",
         "printer.local.",
+        "metadata",
+        "intranet",
+        "metadata.google.internal",
+        "metadata.azure.internal.",
+        "router.lan",
+        "host.corp",
+        "x.home.arpa",
+        "host.localdomain",
+        "foo.onion",
+        "foo.test",
+        "test.invalid",
+        "foo.example",
+        "example.123",
+        "example.zz",
+        "example.com..",
+        "*.example.com",
+        "a..b.com",
+        "-a.example.com",
+        "a-.example.com",
+        "a_b.example.com",
     ] {
         let arguments = Map::from_iter([("domain".to_owned(), json!(domain))]);
         let result = remote
@@ -126,6 +158,34 @@ async fn endpoint_tool_rejects_non_public_domains_before_transport() {
             .iter()
             .all(|request| request.json()["method"] != "tools/call")
     );
+}
+
+#[tokio::test]
+async fn endpoint_tool_sends_only_the_normalized_domain() {
+    let server = serve(|request| fixture_response(&request.json())).await;
+    let config = RemoteConfig::new(format!("{}/mcp", server.url), "token").unwrap();
+    let remote = RemoteClient::connect(&config).await.unwrap();
+
+    for (input, expected) in [
+        ("Example.COM", "example.com"),
+        ("example.com.", "example.com"),
+        ("BÜCHER.DE", "xn--bcher-kva.de"),
+        ("BÜCHER。DE.", "xn--bcher-kva.de"),
+        ("ex\u{200b}ample.com", "example.com"),
+        ("ex\u{0430}mple.com", "xn--exmple-4nf.com"),
+        ("e。com", "e.com"),
+    ] {
+        let arguments = Map::from_iter([("domain".to_owned(), json!(input))]);
+        let result = remote
+            .call_tool("stardust_check_public_endpoint", Some(arguments))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.structured_content.unwrap()["echo"]["domain"],
+            expected,
+            "input {input:?}"
+        );
+    }
 }
 
 #[tokio::test]
