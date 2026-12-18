@@ -57,7 +57,7 @@ SOFTWARE.
 
 ## HelloOrbit MCP, CLI, and GitHub Action
 
-Copyright (c) 2026 Stardusting Labs
+Copyright (c) 2026 Stardusting, Inc.
 
 This package is an original open client for the reviewed HelloOrbit MCP
 manifest. It does not include any server, engine, or paid-tool implementation.

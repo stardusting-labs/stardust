@@ -1,5 +1,24 @@
 # Stardust
 
+## Quick start
+
+1. **Install `helloorbit`.**
+   - Homebrew (macOS or Linux): `brew tap stardusting-labs/tap`, then `brew install helloorbit`.
+   - Cargo: `cargo install --git https://github.com/stardusting-labs/stardust --locked stardust-open --bin helloorbit --bin helloorbit-mcp --bin helloorbit-action`
+   - Or download a signed binary for macOS, Linux, or Windows from [GitHub Releases](https://github.com/stardusting-labs/stardust/releases/latest). Verify `SHA256SUMS` with its published Cosign signature, then compare the archive checksum.
+
+2. **Sign in.** Run `helloorbit login`. It opens your browser, where you approve the short code. The CLI stores the access token in your operating-system keychain. Run `helloorbit logout` to remove it.
+
+3. **Add HelloOrbit to your AI tool.**
+   - Claude Code: `helloorbit register --client claude-code --yes`
+   - Cursor: `helloorbit register --client cursor --yes`
+   - Codex: `helloorbit register --client codex --yes`
+   - Orca: `helloorbit register --client orca --yes`
+
+Then ask your agent: **Check this repo with HelloOrbit.**
+
+A public-domain check works without signing in (guest trial).
+
 Stardust is an early-preview desktop companion for [ORBIT](https://github.com/stardusting-labs/rust-orbit). Builds are an unsigned preview: Gatekeeper and SmartScreen may warn. It checks ORBIT on a schedule you choose and shows the result in a small speech bubble. A high-severity item also raises an OS notification from that same check.
 
 This is not a chat product. There is no message composer, no conversational assistant, and no language-model call. Choosing a bubble opens the matching ORBIT workspace page in your browser.
