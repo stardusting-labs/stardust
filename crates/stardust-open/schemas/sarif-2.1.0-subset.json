@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://helloorbit.app/schemas/sarif-2.1.0-subset.json",
+  "title": "SARIF 2.1.0 subset emitted by HelloOrbit MCP",
+  "type": "object",
+  "properties": {
+    "version": { "const": "2.1.0" },
+    "$schema": { "type": "string", "format": "uri" },
+    "runs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "object",
+            "properties": {
+              "driver": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "version": { "type": "string", "minLength": 1 },
+                  "informationUri": { "type": "string", "format": "uri" },
+                  "rules": { "type": "array" }
+                },
+                "required": ["name", "version", "rules"]
+              }
+            },
+            "required": ["driver"]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ruleId": { "type": "string", "minLength": 1 },
+                "level": { "enum": ["none", "note", "warning", "error"] },
+                "message": {
+                  "type": "object",
+                  "properties": { "text": { "type": "string" } },
+                  "required": ["text"]
+                },
+                "locations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "physicalLocation": {
+                        "type": "object",
+                        "properties": {
+                          "artifactLocation": {
+                            "type": "object",
+                            "properties": { "uri": { "type": "string" } },
+                            "required": ["uri"]
+                          },
+                          "region": {
+                            "type": "object",
+                            "properties": {
+                              "startLine": { "type": "integer", "minimum": 1 },
+                              "startColumn": { "type": "integer", "minimum": 1 }
+                            },
+                            "required": ["startLine"]
+                          }
+                        },
+                        "required": ["artifactLocation", "region"]
+                      }
+                    },
+                    "required": ["physicalLocation"]
+                  }
+                }
+              },
+              "required": ["ruleId", "level", "message", "locations"]
+            }
+          }
+        },
+        "required": ["tool", "results"]
+      }
+    }
+  },
+  "required": ["version", "$schema", "runs"]
+}

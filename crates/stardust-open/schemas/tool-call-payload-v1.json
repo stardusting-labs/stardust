@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://helloorbit.app/schemas/stardust-mcp-tool-call-v1.json",
+  "title": "HelloOrbit MCP tool call payload",
+  "type": "object",
+  "properties": {
+    "jsonrpc": { "const": "2.0" },
+    "id": { "type": "integer", "minimum": 1 },
+    "method": { "const": "tools/call" },
+    "params": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "enum": [
+            "stardust_public_methodology",
+            "stardust_classify_tls_observation",
+            "stardust_prepare_evidence_checklist",
+            "stardust_check_public_endpoint"
+          ]
+        },
+        "arguments": { "type": "object" }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["jsonrpc", "id", "method", "params"],
+  "additionalProperties": false
+}

@@ -1,0 +1,43 @@
+[package]
+name = "stardust-open"
+description = "Free HelloOrbit MCP, CLI, and GitHub Action client"
+edition = "2024"
+rust-version = "1.99.1"
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[lib]
+name = "stardust_open"
+path = "src/lib.rs"
+
+[dependencies]
+keyring = "=4.2.0"
+rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-io"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["form", "json", "rustls"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.11.3"
+thiserror = "=2.0.21"
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+url = "=2.5.9"
+
+[dev-dependencies]
+jsonschema = { version = "=0.64.1", default-features = false }
+rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-async-rw"] }
+tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+
+[[bin]]
+name = "helloorbit"
+path = "src/bin/helloorbit.rs"
+
+[[bin]]
+name = "helloorbit-mcp"
+path = "src/bin/helloorbit-mcp.rs"
+
+[[bin]]
+name = "helloorbit-action"
+path = "src/bin/helloorbit-action.rs"

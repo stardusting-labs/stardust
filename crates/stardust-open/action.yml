@@ -1,0 +1,85 @@
+name: HelloOrbit
+description: Build the open Rust client and call one reviewed HelloOrbit read-only tool.
+
+inputs:
+  url:
+    description: Reserved. Remote Action mode is not available yet.
+    required: false
+    default: ""
+  command:
+    description: list tools, or call one tool.
+    required: false
+    default: list
+  tool:
+    description: Reviewed tool name; required when command is call.
+    required: false
+    default: ""
+  arguments:
+    description: JSON object for the tool call, at most 8 KiB.
+    required: false
+    default: "{}"
+  format:
+    description: Public JSON or the reviewed SARIF 2.1.0 subset.
+    required: false
+    default: json
+  show-payload:
+    description: Print the exact canonical payload without contacting a server.
+    required: false
+    default: "false"
+  on-quota:
+    description: fail when a plan limit is reached, or warn and continue.
+    required: false
+    default: fail
+
+outputs:
+  result:
+    description: JSON result from tools/list or tools/call.
+    value: ${{ steps.run.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        HELLOORBIT_MCP_URL: ${{ inputs.url }}
+        HELLOORBIT_AUTH_REQUIRED: "1"
+        HELLOORBIT_ACTION_COMMAND: ${{ inputs.command }}
+        HELLOORBIT_ACTION_TOOL: ${{ inputs.tool }}
+        HELLOORBIT_ACTION_ARGUMENTS: ${{ inputs.arguments }}
+        HELLOORBIT_ACTION_FORMAT: ${{ inputs.format }}
+        HELLOORBIT_ACTION_SHOW_PAYLOAD: ${{ inputs.show-payload }}
+        HELLOORBIT_ACTION_ON_QUOTA: ${{ inputs.on-quota }}
+      run: |
+        set -euo pipefail
+        if [[ "${#HELLOORBIT_ACTION_ARGUMENTS}" -gt 8192 ]]; then
+          echo "arguments exceed the 8 KiB limit" >&2
+          exit 2
+        fi
+        case "$HELLOORBIT_ACTION_COMMAND" in
+          list|call) ;;
+          *) echo "command must be list or call" >&2; exit 2 ;;
+        esac
+        case "$HELLOORBIT_ACTION_FORMAT" in
+          json|sarif) ;;
+          *) echo "format must be json or sarif" >&2; exit 2 ;;
+        esac
+        case "$HELLOORBIT_ACTION_ON_QUOTA" in
+          fail|warn) ;;
+          *) echo "on-quota must be fail or warn" >&2; exit 2 ;;
+        esac
+        export CARGO_TARGET_DIR="${RUNNER_TEMP:-/tmp}/helloorbit-open-target"
+        RESULT_FILE="$(mktemp)"
+        cd "$GITHUB_ACTION_PATH"
+        cargo run --quiet --locked --release \
+          --manifest-path "$GITHUB_ACTION_PATH/Cargo.toml" \
+          --bin helloorbit-action > "$RESULT_FILE"
+        DELIMITER="helloorbit_result_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+        {
+          printf 'result<<%s\n' "$DELIMITER"
+          cat "$RESULT_FILE"
+          if [[ -n "$(tail -c 1 "$RESULT_FILE")" ]]; then
+            printf '\n'
+          fi
+          printf '%s\n' "$DELIMITER"
+        } >> "$GITHUB_OUTPUT"
