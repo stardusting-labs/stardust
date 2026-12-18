@@ -12,11 +12,13 @@ use stardust_core::pet::PetSkin;
 use stardust_core::settings::{Line, LineKind, PanelRow, Row, SettingsView};
 
 pub const LOGICAL_WIDTH: f32 = 540.0;
-pub const LOGICAL_HEIGHT: f32 = 520.0;
+pub const LOGICAL_HEIGHT: f32 = 540.0;
 const PAD: f32 = 24.0;
 const TITLE_Y: f32 = 24.0;
 const MAIN_ROWS_Y: f32 = 118.0;
 const MAIN_ROW_H: f32 = 46.0;
+const ACCOUNT_GAP: f32 = 12.0;
+const ROW_CONTENT_PAD: f32 = 12.0;
 const PANEL_Y: f32 = 108.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +189,9 @@ pub fn layout_settings(
                     kind,
                 });
                 y += MAIN_ROW_H;
+                if row == Row::Account {
+                    y += ACCOUNT_GAP;
+                }
             }
         }
         Screen::Panel => {
@@ -302,6 +307,18 @@ fn muted_style(theme: Theme) -> TextStyle {
     TextStyle::new(14.0, theme.muted)
 }
 
+fn centered_label_y(canvas: &Canvas<'_>, fonts: &Fonts, rect: Rect, style: TextStyle) -> f32 {
+    rect.y + (rect.h - canvas.line_height(fonts, style)) / 2.0
+}
+
+fn choice_rect(row: Rect) -> Rect {
+    Rect::new(row.right() - 220.0, row.y + 2.0, 220.0, 38.0)
+}
+
+fn switch_rect(row: Rect) -> Rect {
+    Rect::new(row.right() - 48.0, row.y + 5.0, 48.0, 32.0)
+}
+
 fn paint_error(
     canvas: &mut Canvas<'_>,
     fonts: &Fonts,
@@ -397,17 +414,25 @@ fn paint_main(
                     }
                     Row::Account => {
                         let style = label_style(theme);
-                        let label = canvas.fit_text(fonts, clean(&line.text), style, rect.w - 44.0);
-                        canvas.text(fonts, &label, rect.x, rect.y + 11.0, style);
-                        canvas.text(fonts, ">", rect.right() - 16.0, rect.y + 11.0, style);
+                        let label = canvas.fit_text(
+                            fonts,
+                            clean(&line.text),
+                            style,
+                            rect.w - 44.0 - ROW_CONTENT_PAD,
+                        );
+                        let y = centered_label_y(canvas, fonts, rect, style);
+                        canvas.text(fonts, &label, rect.x + ROW_CONTENT_PAD, y, style);
+                        canvas.chevron(rect.right() - 15.0, rect.y + rect.h / 2.0, 1.0, theme.text);
                         if line.focused {
                             canvas.focus_ring(rect);
                         }
                     }
                     Row::CheckEvery | Row::PetSkin | Row::PetSize => {
                         let label = row_label(row, language);
-                        canvas.text(fonts, label, rect.x, rect.y + 11.0, label_style(theme));
-                        let choice = Rect::new(rect.right() - 220.0, rect.y + 2.0, 220.0, 38.0);
+                        let style = label_style(theme);
+                        let choice = choice_rect(rect);
+                        let y = centered_label_y(canvas, fonts, choice, style);
+                        canvas.text(fonts, label, rect.x + ROW_CONTENT_PAD, y, style);
                         canvas.choice(
                             fonts,
                             choice,
@@ -416,33 +441,44 @@ fn paint_main(
                         );
                     }
                     Row::StartAtLogin | Row::ShowCharacter => {
-                        canvas.text(
-                            fonts,
-                            row_label(row, language),
-                            rect.x,
-                            rect.y + 11.0,
-                            label_style(theme),
-                        );
+                        let style = label_style(theme);
                         let on = if row == Row::StartAtLogin {
                             view.start_at_login
                         } else {
                             view.character_visible
                         };
-                        let switch = Rect::new(rect.right() - 56.0, rect.y + 5.0, 48.0, 32.0);
-                        canvas.switch(switch, on, line.focused);
-                    }
-                    Row::Integrations => {
+                        let switch = switch_rect(rect);
+                        let y = centered_label_y(canvas, fonts, switch, style);
                         canvas.text(
                             fonts,
                             row_label(row, language),
-                            rect.x,
-                            rect.y + 11.0,
-                            label_style(theme),
+                            rect.x + ROW_CONTENT_PAD,
+                            y,
+                            style,
                         );
-                        let text = format!("{}>", tr(language, Msg::Open));
-                        let style = muted_style(theme);
-                        let width = canvas.text_width(fonts, &text, style);
-                        canvas.text(fonts, &text, rect.right() - width, rect.y + 12.0, style);
+                        canvas.switch(switch, on, line.focused);
+                    }
+                    Row::Integrations => {
+                        let style = label_style(theme);
+                        let y = centered_label_y(canvas, fonts, rect, style);
+                        canvas.text(
+                            fonts,
+                            row_label(row, language),
+                            rect.x + ROW_CONTENT_PAD,
+                            y,
+                            style,
+                        );
+                        let text = tr(language, Msg::Open);
+                        let text_style = muted_style(theme);
+                        let width = canvas.text_width(fonts, text, text_style);
+                        let open_y = centered_label_y(canvas, fonts, rect, text_style);
+                        canvas.text(fonts, text, rect.right() - 30.0 - width, open_y, text_style);
+                        canvas.chevron(
+                            rect.right() - 15.0,
+                            rect.y + rect.h / 2.0,
+                            1.0,
+                            theme.muted,
+                        );
                         if line.focused {
                             canvas.focus_ring(rect);
                         }
@@ -513,12 +549,10 @@ fn paint_panel(
                 let label = format!("{}: {}", entry.kind.label(), entry.id);
                 let style = label_style(theme);
                 let fitted = canvas.fit_text(fonts, &label, style, target.rect.w - 88.0);
-                canvas.text(fonts, &fitted, target.rect.x, target.rect.y + 10.0, style);
-                canvas.switch(
-                    Rect::new(target.rect.right() - 56.0, target.rect.y + 5.0, 48.0, 32.0),
-                    entry.on,
-                    line.focused,
-                );
+                let switch = switch_rect(target.rect);
+                let label_y = centered_label_y(canvas, fonts, switch, style);
+                canvas.text(fonts, &fitted, target.rect.x, label_y, style);
+                canvas.switch(switch, entry.on, line.focused);
                 if let Some(error) = errors.integration_error(&entry.id) {
                     let style = TextStyle::new(13.0, theme.text);
                     let room = target.rect.w - 132.0;
@@ -781,6 +815,29 @@ mod tests {
             layout.targets.last().unwrap().kind,
             super::TargetKind::Primary
         );
+    }
+
+    #[test]
+    fn account_focus_has_a_gap_and_toggles_align_with_choice_edges() {
+        let view = view();
+        let model = SettingsModel::new(false);
+        let lines = model.lines(&view, Language::English);
+        let layout = layout_settings(&lines, LOGICAL_WIDTH, LOGICAL_HEIGHT, Language::English);
+        let target = |row| {
+            let index = lines
+                .iter()
+                .position(|line| line.kind == LineKind::Row(row))
+                .unwrap();
+            layout.target_for_line(index).unwrap().rect
+        };
+        let account = target(Row::Account);
+        let check = target(Row::CheckEvery);
+        assert!(check.y - account.bottom() >= super::ACCOUNT_GAP);
+
+        let choice_right = super::choice_rect(target(Row::PetSize)).right();
+        for row in [Row::StartAtLogin, Row::ShowCharacter] {
+            assert_eq!(super::switch_rect(target(row)).right(), choice_right);
+        }
     }
 
     #[test]

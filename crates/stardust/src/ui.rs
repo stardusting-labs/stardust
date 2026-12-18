@@ -475,7 +475,8 @@ impl<'a> Canvas<'a> {
         );
     }
 
-    fn chevron(&mut self, x: f32, y: f32, direction: f32, color: u32) {
+    /// Draw the same open chevron used by choice steppers.
+    pub fn chevron(&mut self, x: f32, y: f32, direction: f32, color: u32) {
         let points = [
             (x - direction * 3.0, y - 6.0),
             (x + direction * 3.0, y),
