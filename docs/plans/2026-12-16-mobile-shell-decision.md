@@ -65,6 +65,8 @@ The default-off `mobile-shell` feature adds two advisories to the Linux Tauri GT
 
 Both are present only in the `x86_64-unknown-linux-gnu` graph. They are absent from the Android and iOS graphs and from the separate `stardust` desktop package. No `VariantStrIter` call path was demonstrated. Track Tauri and GTK updates that remove these warnings. Keep the warnings visible. This record adds no audit ignore.
 
+Update, 2026-12-18: Tauri 2.13.1 uses `gtk 0.19` and `glib 0.22.11`. Both advisories above are gone from the lockfile.
+
 ## Decision record
 
 Choose Tauri 2. Build the shared Rust logic and tests on Linux. Document the Android SDK/NDK and iOS/Xcode gaps. Add native push and OS-backed secret storage only when a reviewed task needs them.
